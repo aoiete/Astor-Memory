@@ -425,10 +425,16 @@ def main() -> int:
     _log(f'missing in runtime: {len(missing)} files')
 
     if args.files:
-        # Filter to user-specified
-        wanted = set(args.files)
-        changed = [c for c in changed if str(c[0]) in wanted]
-        missing = [m for m in missing if str(m) in wanted]
+        # Filter to user-specified. Normalise to POSIX separators on BOTH
+        # sides: Path.__str__ yields backslashes on Windows, so an operator
+        # passing the natural 'astor_memory/server.py' matched nothing and
+        # the sync silently copied zero files.
+        def _norm(rel) -> str:
+            return str(rel).replace("\\", "/")
+
+        wanted = {_norm(f) for f in args.files}
+        changed = [c for c in changed if _norm(c[0]) in wanted]
+        missing = [m for m in missing if _norm(m) in wanted]
         _log(f'after --files filter: {len(changed)} changed, {len(missing)} missing')
 
     if not changed and not missing:
