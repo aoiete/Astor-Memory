@@ -416,6 +416,156 @@ def _astor_public_dir_label(astor_dir):
         return _P(str(astor_dir)).name
     except Exception:
         return 'astor'
+
+
+def _astor_fk_tier_sweep(astor_dir, current_user: str) -> dict:
+    """Foreign-key integrity across EVERY bus DB in the 9-db layout.
+
+    v1.17.80 (2026-11-26): the per-user diagnose path only ever opened
+    ``users/<user>/memory/astor_bus_<user>.db``. On a real host the source
+    tier held 6275 of 6617 violations -- 95% of them in a database no health
+    check ever opened. A tier that is not checked cannot raise a warning, so
+    133 live defects there were invisible while ``ship_c_warn`` stayed False.
+
+    This sweep applies the SAME four-way split the single-DB path uses, to
+    every tier, and reports which DB each bucket came from:
+
+      legacy   -- the offending row is tombstoned (can never be recalled)
+      sentinel -- the FK column holds a TEXT sentinel ('from_public:1198',
+                  'migrated:public:...'), i.e. a cross-tier promotion marker,
+                  not a missing parent
+      defect   -- live row whose integer FK parent is genuinely absent
+      live     -- legacy + sentinel + defect
+
+    Only ``defect`` is an actionable failure. Reports counts, never paths.
+
+    The per-user ``db_corruption_check`` block is left untouched: this is
+    additive, so existing consumers keep working.
+    """
+    import sqlite3 as _sq
+    from pathlib import Path as _P2
+
+    result = {
+        "databases_checked": 0,
+        "databases_missing": 0,
+        "violation_lines": 0,
+        "rows": 0,
+        "live_rows": 0,
+        "legacy_rows": 0,
+        "sentinel_rows": 0,
+        "live_defect_total": 0,
+        # Every DB that was opened, clean or not -- "which databases did the
+        # health check actually look at" is the question the blind spot
+        # raised, so the answer belongs in the response.
+        "databases": [],
+        # Only databases that HAVE violations.
+        "by_database": {},
+        "defects": [],
+    }
+    try:
+        root = _P2(str(astor_dir))
+    except Exception:
+        return result
+
+    # The 9-db layout: public/, source/, and one per user under users/.
+    dbs = []
+    for tier_dir in ("public", "source"):
+        d = root / tier_dir / "memory"
+        if d.is_dir():
+            dbs.extend(sorted(d.glob("astor_bus_*.db")))
+    users_dir = root / "users"
+    if users_dir.is_dir():
+        for u in sorted(users_dir.iterdir()):
+            if not u.is_dir():
+                continue
+            d = u / "memory"
+            if d.is_dir():
+                dbs.extend(sorted(d.glob("astor_bus_*.db")))
+
+    for db in dbs:
+        # Backups are snapshots, not live state -- checking them would report
+        # yesterday's numbers as today's.
+        if "backup" in db.parts or ".bak" in db.name:
+            continue
+        try:
+            co = _sq.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+            co.row_factory = _sq.Row
+            fk = co.execute("PRAGMA foreign_key_check").fetchall()
+        except Exception:
+            result["databases_missing"] += 1
+            continue
+        result["databases_checked"] += 1
+        result["violation_lines"] += len(fk)
+        label = db.name.replace("astor_bus_", "").replace(".db", "")
+        result["databases"].append(label)
+        if not fk:
+            co.close()
+            continue
+
+        # Two child tables carry FK pointers into this DB:
+        #   memory_canonical.candidate_id -> memory_candidates.id
+        #   memory_canonical.event_id     -> events.id
+        #   memory_candidates.event_id    -> events.id   (a candidate's own
+        #                                               source event)
+        # The third one is easy to miss: a candidate row whose event is gone
+        # is an orphan even when every canonical row is intact. Count it.
+        row_ids = {r[1] for r in fk if r[0] == "memory_canonical"}
+        cand_row_ids = {r[1] for r in fk if r[0] == "memory_candidates"}
+        live = sentinel = defect = 0
+        defects = []
+        if row_ids:
+            marks = ",".join("?" * len(row_ids))
+            for rid, cand, evt, tomb in co.execute(
+                "SELECT id, candidate_id, event_id, tombstoned "
+                f"FROM memory_canonical WHERE id IN ({marks})", tuple(row_ids)
+            ):
+                if tomb:
+                    continue
+                live += 1
+                if not str(cand).lstrip("-").isdigit() or \
+                        not str(evt).lstrip("-").isdigit():
+                    sentinel += 1
+                else:
+                    defect += 1
+                    if len(defects) < 10:
+                        defects.append({"rowid": rid, "candidate_id": str(cand)[:40],
+                                        "event_id": str(evt)[:40]})
+        legacy = len(row_ids) - live
+
+        # A candidate row has no tombstoned column: a candidate that points at
+        # a missing event is a defect, not legacy residue.
+        cand_defect = 0
+        if cand_row_ids:
+            marks = ",".join("?" * len(cand_row_ids))
+            for cid, ev in co.execute(
+                "SELECT id, event_id FROM memory_candidates WHERE id IN (" + marks + ")",
+                tuple(cand_row_ids),
+            ):
+                if not str(ev).lstrip("-").isdigit():
+                    continue  # text sentinel, not a missing parent
+                cand_defect += 1
+                if len(defects) < 10:
+                    defects.append({"rowid": cid, "candidate_id": None,
+                                    "event_id": str(ev)[:40], "table": "memory_candidates"})
+        result["rows"] += len(row_ids)
+        result["live_rows"] += live
+        result["legacy_rows"] += legacy
+        result["sentinel_rows"] += sentinel
+        result["live_defect_total"] += defect + cand_defect
+        result["by_database"][label] = {
+            "violation_lines": len(fk),
+            "rows": len(row_ids),
+            "live": live,
+            "legacy": legacy,
+            "sentinel": sentinel,
+            "defect": defect + cand_defect,
+            "canonical_defect": defect,
+            "candidate_defect": cand_defect,
+        }
+        if defects:
+            result["defects"].extend([dict(d, database=label) for d in defects])
+        co.close()
+    return result
 from ._internal.acl import astor_init_acl, _CURRENT, astor_current_acl, PermissionError_, astor_check_read
 from ._internal.bot_binding import get_user
 from .config import get_default_astor_dir, get_default_bus_path, get_default_nest_path
@@ -3255,15 +3405,35 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 "warn": True,
             }
 
+        # ── Tier sweep: FK integrity across EVERY bus DB ─────────────────
+        # v1.17.80 (2026-11-26): the check above only ever opened ONE user's
+        # bus DB (users/<user>/memory/astor_bus_<user>.db). On this host the
+        # source tier held 6275 of 6617 FK violations -- 95% of them in a
+        # database the health endpoint never looked at. A tier that is not
+        # checked is a tier that cannot raise a warning, so real defects
+        # there were invisible: ship_c_warn stayed False while the source
+        # tier had 133 live defects.
+        #
+        # The per-DB split (legacy/live/sentinel/defect) is the same one the
+        # single-DB path uses; the sweep just applies it to every tier and
+        # reports which DB each bucket came from. The per-user result is
+        # UNCHANGED -- existing keys keep their meaning, so the dashboard and
+        # any scripted consumer keep working.
+        tier_sweep = _astor_fk_tier_sweep(astor_dir, user)
+
         # Aggregate warn flags
         # v1.17.37: only LIVE foreign-key violations are a defect. Tombstoned
         # rows with a missing parent are historical residue and must not keep
         # this flag permanently True -- a warn that never clears trains the
         # operator to ignore it, and real failures go unseen.
+        # v1.17.80: the sweep's live defects count too -- a defect in the
+        # source tier must raise the same warning a defect in the user's own
+        # tier does.
         ship_c_warn = (
             proxy_hijack_check["warn"]
             or not db_corruption_check["integrity_ok"]
             or db_corruption_check.get("foreign_key_violations_defect", 0) > 0
+            or tier_sweep.get("live_defect_total", 0) > 0
             or embedding_version_check.get("warn", False)
         )
 
@@ -3278,6 +3448,8 @@ def create_app(astor_dir: str | None = None) -> Flask:
             "proxy_hijack_check": proxy_hijack_check,
             "db_corruption_check": db_corruption_check,
             "embedding_version_check": embedding_version_check,
+            # v1.17.80: FK integrity across every tier, not just this user's.
+            "tier_fk_sweep": tier_sweep,
             "ship_c_warn": ship_c_warn,
         })
 

@@ -1,3 +1,42 @@
+## 1.17.96
+
+### Fixed
+- **The health endpoint now checks every tier, not just the caller's.**
+  `/v1/health/diagnose` opened exactly ONE bus DB
+  (`users/<user>/memory/astor_bus_<user>.db`). On a real host the source
+  tier held 6275 of 6617 foreign-key violations -- 95% of them in a
+  database no health check ever opened. A tier that is not checked cannot
+  raise a warning, so 133 live defects there were invisible while
+  `ship_c_warn` read `False`.
+
+  The new `tier_fk_sweep` applies the same four-way split the per-user
+  path has used since v1.17.37 -- `legacy` (tombstoned row, can never be
+  recalled), `sentinel` (the FK column holds a TEXT marker like
+  `from_public:1198`, not a missing parent), `defect` (a live row whose
+  integer FK parent is genuinely absent), and `live` -- to every database
+  in the 9-db layout, and reports which DB each bucket came from. Only
+  `defect` raises `ship_c_warn`.
+
+  The per-user `db_corruption_check` block is unchanged, so the dashboard
+  and existing scripted consumers keep working; `tier_fk_sweep` is
+  additive. The response also lists every database that was opened
+  (`databases`), so "which databases did the check actually look at" has
+  an answer -- that was the question the blind spot raised.
+
+  Two details the sweep had to get right:
+
+  - `PRAGMA foreign_key_check` returns `(table, rowid, parent, fkid)`
+    where `rowid` is the CHILD row's id and `parent` is the name of the
+    table the parent is missing from. One canonical row can violate two
+    constraints (candidate_id AND event_id), so violation LINES and
+    unique rows differ; the buckets count rows.
+  - `memory_candidates.event_id` is a third FK column, and a candidate
+    row whose source event is gone is an orphan even when every canonical
+    row is intact. It is counted too.
+
+  Backups are snapshots, not live state, so `backup/` copies are skipped
+  -- checking them would report yesterday's numbers as today's.
+
 ## 1.17.95
 
 ### Changed
