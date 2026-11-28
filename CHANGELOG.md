@@ -1,6 +1,31 @@
 ## 1.17.99
 
 ### Fixed
+### Changed
+- **The embedding health number is now the LIVE one.**
+  `diagnose`'s `embedding_failed.total` counts every failure ever
+  recorded in `audit_log`. Those rows are never deleted, so the count
+  never falls: on the live host it read **103** while nothing at all
+  was broken, and the dashboard panel warned about it forever.
+
+  `diagnose` now also reports the two numbers that can answer "is
+  anything broken now?", at the top level as `embedding_active` and
+  nested under `embedding_failed.active`:
+
+  | field | meaning |
+  |---|---|
+  | `cascade_pending` | rows in `cascade_state` still waiting for a replay |
+  | `facts_missing_embedding` | live facts with no vector in the nest store -- content the semantic index cannot reach |
+  | `live_facts` | live facts in the tier, for context |
+  | `last_failure` | when the last failure was recorded |
+
+  The dashboard panel now leads with `cascade_pending +
+  facts_missing_embedding` and shows the all-time count as history, so
+  a store that replayed and fixed everything reads as healthy.
+
+  `total` and `no_replay_queued` are unchanged, so existing consumers
+  keep working; `total_is_cumulative` says which number is which.
+
 - **Calls to git from Python now find a git that actually runs.**
   `shutil.which("git")` returns the FIRST `git.exe` on PATH. On a host
   whose PATH lists several, that first one may not start at all -- a

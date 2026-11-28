@@ -3354,7 +3354,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
         try:
             co = sqlite3.connect(str(db))
             cu = co.cursor()
-            emb = _summarize_embedding_failures(cu)
+            emb = _summarize_embedding_failures(cu, astor_dir, user)
             warn = _summarize_warnings(cu)
             sev_rows = cu.execute(
                 "SELECT severity, COUNT(*) FROM audit_log GROUP BY severity ORDER BY 2 DESC"
@@ -3520,6 +3520,9 @@ def create_app(astor_dir: str | None = None) -> Flask:
             "user": user,
             # v1.16.50: do not leak sqlite file path in /v1/health/diagnose.
             "embedding_failed": emb,
+            # The live number, at the top level, so a reader does not
+            # have to know that embedding_failed.total is cumulative.
+            "embedding_active": emb.get("active") or {},
             "warnings": warn,
             "audit_total_by_severity": {row[0]: row[1] for row in sev_rows},
             # Ship C additions:

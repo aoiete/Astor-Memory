@@ -636,15 +636,34 @@ function _drawConnPage() {
     const warn = d.warnings || {};
     const sev = d.audit_total_by_severity || {};
 
-    // Embedding section
-    html += '<div class="dx-section"><h3>Embedding Failed</h3>';
-    html += '<div>total: <span class="dx-tag ' + (emb.total > 0 ? 'warn' : 'ok') + '">' + (emb.total || 0) + '</span>';
-    if (emb.no_replay_queued === 0 && emb.total > 0) {
-      html += ' <span class="dx-tag ok">all queued for replay</span>';
-    } else if (emb.no_replay_queued > 0) {
-      html += ' <span class="dx-tag warn">' + emb.no_replay_queued + ' NOT queued</span>';
+    // Embedding section.
+    //
+    // `emb.total` is a CUMULATIVE audit count -- every failure ever
+    // recorded stays in audit_log, so it never falls. Judging health by
+    // it means the dashboard warns forever about failures that were
+    // replayed and fixed long ago. The live numbers are emb.active:
+    // the replay queue still outstanding, and the live facts the
+    // semantic index cannot reach.
+    const act = emb.active || {};
+    const pending = act.cascade_pending || 0;
+    const missing = act.facts_missing_embedding || 0;
+    const broken = pending + missing;
+    html += '<div class="dx-section"><h3>Embedding Health</h3>';
+    html += '<div>live: <span class="dx-tag ' + (broken > 0 ? 'warn' : 'ok') + '">' + broken + '</span>';
+    if (broken === 0) {
+      html += ' <span class="dx-tag ok">nothing outstanding</span>';
+    } else {
+      if (pending > 0) {
+        html += ' <span class="dx-tag warn">' + pending + ' queued for replay</span>';
+      }
+      if (missing > 0) {
+        html += ' <span class="dx-tag warn">' + missing + ' facts without a vector</span>';
+      }
     }
     html += '</div>';
+    html += '<div style="margin-top:4px;font-size:11px;opacity:.75">all-time failures: '
+      + (emb.total || 0) + (emb.last_failure ? ' (last ' + escapeHtml(emb.last_failure) + ')' : '')
+      + ' &middot; live facts ' + (act.live_facts || 0) + '</div>';
     if (emb.errors && emb.errors.length) {
       html += '<div style="margin-top:6px"><b>Top errors:</b></div>';
       emb.errors.slice(0, 5).forEach(e => {
