@@ -13936,15 +13936,15 @@ def main():
     # the self-heal possible: a fresh process evicts the stale ones
     # instead of leaving them to answer half the traffic.
     #
-    # Only processes actually LISTENING on this port are touched, and
-    # never this process. Nothing else on this box binds 7803.
-    #
-    # Only a RELOAD product reclaims the port. A plain start (the CI
-    # job, the watchdog's first spawn, a developer's own run) must not
+    # Only a RELOAD product reclaims the port (the respawn sets
+    # ASTOR_RECLAIM_PORT=1 for its child). A plain start -- the CI job,
+    # the watchdog's first spawn, a developer's own run -- must not
     # touch it: the test suite starts several astor servers, and one
-    # server evicting another would fail a test that has nothing to do
-    # with ports. The reload path sets ASTOR_RECLAIM_PORT=1 for exactly
-    # this case.
+    # server evicting another fails a test that has nothing to do with
+    # ports.
+    #
+    # Within the reload case, only processes actually LISTENING on this
+    # port are touched, and never this process.
     if _os.environ.get('ASTOR_RECLAIM_PORT') == '1':
         try:
             _evicted = _reclaim_port(args.port)

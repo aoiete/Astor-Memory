@@ -70,7 +70,13 @@
 
   The fresh server now calls `_reclaim_port()` before binding: it
   finds every PID `LISTENING` on the port, excludes itself, and kills
-  the rest. This works because astor runs as LocalSystem
+  the rest. Only a RELOAD product does this -- it is gated on
+  `ASTOR_RECLAIM_PORT=1`, which the respawn sets for its child. A plain
+  start (the CI job, the watchdog's first spawn, a developer's own run)
+  must not evict the port holder, because the test suite starts several
+  astor servers and one evicting another fails a test that has nothing
+  to do with ports. The reclaim is cross-platform: `taskkill` on
+  Windows, `SIGTERM` elsewhere. This works because astor runs as LocalSystem
   (NSSM -> `memory_servers_watch` -> server), so it may kill anything
   holding the port. One reload now converges from three listeners to
   one, and the business endpoint goes 8/8.
