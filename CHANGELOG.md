@@ -1,3 +1,67 @@
+## 1.17.99
+
+### Fixed
+- **Calls to git from Python now find a git that actually runs.**
+  `shutil.which("git")` returns the FIRST `git.exe` on PATH. On a host
+  whose PATH lists several, that first one may not start at all -- a
+  portable git under an agent tool directory whose DLLs are missing.
+  Then `subprocess.run(["git", ...])` dies with
+  `PermissionError: [WinError 5] Access is denied`, raised by
+  CreateProcess *before* git runs.
+
+  The bash shell on the same host is unaffected -- MSYS resolves PATH
+  differently and lands on the working Git-for-Windows install -- so the
+  same command works from a shell and dies from Python, which reads
+  like a bug in the caller rather than a broken git on PATH.
+
+  `astor_memory/_internal/git_bin.py` picks a git that answers
+  `--version`: an `ASTOR_GIT` override first, then every git on PATH,
+  then the common install locations. Four callers use it:
+
+  | caller | what it does |
+  |---|---|
+  | `scripts/sync_to_runtime.py` | the deploy script -- `--git-diff` mode died with PermissionError before this |
+  | `astor_memory/export/markdown.py` | markdown export |
+  | `tests/eval_runner.py` | eval run stamping |
+  | `tests/test_scorer_hash_covers_only_scoring.py` | proves the scoring rules have not changed |
+
+  The last one is why this mattered beyond convenience: that test reads
+  git history, so on this host it failed on every run -- one permanent
+  red in a 2100-test suite, and a false "your change broke it" signal.
+  It passes now.
+
+  `tests/test_git_bin.py` puts a non-executable `git.exe` at the FRONT
+  of PATH and asserts `find_git()` skips it.
+
+## 1.17.98
+
+### Fixed
+- **The embedding stack was being called with the wrong library's API.**
+  Two call sites in `astor_memory/server.py` used `.encode([...])` on the
+  embedding model. That is sentence-transformers' `SentenceTransformer`
+  API; fastembed's `TextEmbedding` has no `.encode()` at all -- it has
+  `.embed()`, which yields a generator of vectors.
+
+  Neither site was a cosmetic typo:
+
+  - The warmup probe ran `m.encode([...])` in a child process. It
+    raised `AttributeError`, the child exited non-zero, and the server
+    printed `Warmup skipped: AttributeError: 'TextEmbedding' object has
+    no attribute 'encode'` -- **325 times in the production log**. The
+    startup line reported a broken model when the model was fine.
+  - The query-rewrite second pass ran `_model.encode([...])[0]` inside a
+    bare `except Exception: pass`. It raised `AttributeError` into that
+    handler, so the vector-augmented search after a query rewrite
+    **never ran**. The rewrite was computed and then never searched.
+
+  Both now call `list(model.embed([...]))[0]`. The warmup probe needed
+  one more change: it printed `getattr(v,'shape',(0,0))[1]`, which
+  assumed a 2-D `(batch, dim)` array -- sentence-transformers' shape.
+  fastembed yields 1-D vectors, so `list(...)[0].shape` is `(1024,)`
+  and `[1]` would `IndexError`. The probe now reads `shape[0]`.
+
+  This was astor's own bug, not an upstream one -- fastembed's API is
+  correct and has always been `.embed()`.
 ## 1.17.97
 
 ### Added
@@ -54,34 +118,6 @@
   hard-forget `old_state` snapshot in v1.17.64). The response reports
   `episodes_removed`, so "it was deleted" can be verified rather than
   assumed.
-
-### Fixed
-- **The embedding stack was being called with the wrong library's API.**
-  Two call sites in `astor_memory/server.py` used `.encode([...])` on the
-  embedding model. That is sentence-transformers' `SentenceTransformer`
-  API; fastembed's `TextEmbedding` has no `.encode()` at all -- it has
-  `.embed()`, which yields a generator of vectors.
-
-  Neither site was a cosmetic typo:
-
-  - The warmup probe ran `m.encode([...])` in a child process. It
-    raised `AttributeError`, the child exited non-zero, and the server
-    printed `Warmup skipped: AttributeError: 'TextEmbedding' object has
-    no attribute 'encode'` -- **325 times in the production log**. The
-    startup line reported a broken model when the model was fine.
-  - The query-rewrite second pass ran `_model.encode([...])[0]` inside a
-    bare `except Exception: pass`. It raised `AttributeError` into that
-    handler, so the vector-augmented search after a query rewrite
-    **never ran**. The rewrite was computed and then never searched.
-
-  Both now call `list(model.embed([...]))[0]`. The warmup probe needed
-  one more change: it printed `getattr(v,'shape',(0,0))[1]`, which
-  assumed a 2-D `(batch, dim)` array -- sentence-transformers' shape.
-  fastembed yields 1-D vectors, so `list(...)[0].shape` is `(1024,)`
-  and `[1]` would `IndexError`. The probe now reads `shape[0]`.
-
-  This was astor's own bug, not an upstream one -- fastembed's API is
-  correct and has always been `.embed()`.
 
 ### Fixed
 - **`POST /v1/reload` no longer leaves a stale server answering half the traffic.**
@@ -9820,4 +9856,3 @@ mv <mem_sys>/memory-bus <mem_sys>/memory-bus-archived-2026-08-15
 ### Cleanup
 - 27 files modified, 1 deleted, 3 backups removed, .gitignore updated
 - New: docs/releases/v1.11.0-release-notes.md
-
