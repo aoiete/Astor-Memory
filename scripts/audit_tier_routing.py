@@ -11,6 +11,7 @@
     python audit_tier_routing.py --json out.json
 """
 from __future__ import annotations
+import os
 
 import argparse
 import json
@@ -20,7 +21,13 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-RUNTIME = Path(r"D:/AI/Astor-Memory-Runtime")
+# The runtime tree is operator-specific; it comes from the environment.
+_RUNTIME_DIR = os.environ.get("ASTOR_RUNTIME_DIR", "")
+if not _RUNTIME_DIR:
+    raise SystemExit(
+        "set ASTOR_RUNTIME_DIR to the astor runtime tree, e.g. "
+        "ASTOR_RUNTIME_DIR=/path/to/Astor-Memory-Runtime")
+RUNTIME = Path(_RUNTIME_DIR)
 
 # The classifier astor itself uses to decide commons vs personal. A
 # hand-written regex reports false positives that change the verdict:

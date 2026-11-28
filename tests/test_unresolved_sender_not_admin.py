@@ -55,7 +55,12 @@ def _plugin_path():
         candidates.append(Path(env) / 'memory' / 'astor_memory' / '__init__.py')
         candidates.append(Path(env) / 'plugins' / 'memory' / 'astor_memory' / '__init__.py')
     candidates.append(
-        Path('D:/AI/admin/hermes-config/hermes-agent/memory/astor_memory/__init__.py')
+        Path.home() / 'AppData' / 'Local' / 'hermes' / 'hermes-agent'
+        / 'memory' / 'astor_memory' / '__init__.py'
+    )
+    candidates.append(
+        Path.home() / 'AppData' / 'Local' / 'hermes' / 'hermes-agent'
+        / 'plugins' / 'memory' / 'astor_memory' / '__init__.py'
     )
     for c in candidates:
         if c.exists() and c.is_file():
@@ -69,8 +74,7 @@ def _hermes_agent_path():
     if env and (Path(env) / 'agent' / 'memory_provider.py').exists():
         return Path(env)
     for c in (
-        Path('C:/Users/TheNuts/AppData/Local/hermes/hermes-agent'),
-        Path('D:/AI/admin/hermes-config/hermes-agent'),
+        Path.home() / 'AppData' / 'Local' / 'hermes' / 'hermes-agent',
     ):
         if (c / 'agent' / 'memory_provider.py').exists():
             return c

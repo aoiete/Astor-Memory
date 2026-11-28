@@ -39,12 +39,14 @@ from eval_runner import (  # noqa: E402
     score_results,
 )
 
-RUNTIME = Path(os.environ.get("ASTOR_RUNTIME_DIR",
-                               r"D:/AI/Astor-Memory-Runtime"))
-BUS = {
+# The runtime tree is operator-specific, so it comes from the
+# environment. Without it there is nothing to score against.
+_RUNTIME_DIR = os.environ.get("ASTOR_RUNTIME_DIR", "")
+RUNTIME = Path(_RUNTIME_DIR) if _RUNTIME_DIR else None
+BUS = ({
     "public": RUNTIME / "public" / "memory" / "astor_bus_public.db",
     "private": RUNTIME / "users" / "admin" / "memory" / "astor_bus_admin.db",
-}
+} if RUNTIME else {})
 
 
 def _load_rows():

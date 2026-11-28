@@ -33,8 +33,6 @@ _INSTALLED_CANDIDATES = [
      / "plugins" / "memory" / "astor_memory" / "__init__.py"),
     (Path.home() / "AppData" / "Local" / "hermes" / "hermes-agent"
      / "plugins" / "memory" / "astor_memory" / "__init__.py"),
-    Path("C:/Users/TheNuts/AppData/Local/hermes/hermes-agent/plugins"
-         "/memory/astor_memory/__init__.py"),
 ]
 
 

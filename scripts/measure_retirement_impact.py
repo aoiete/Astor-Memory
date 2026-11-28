@@ -27,7 +27,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-REPO = Path(r"D:/AI/astor-memory")
+REPO = Path(__file__).resolve().parents[1]
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:7803"
 sys.path.insert(0, str(REPO / "tests"))
 

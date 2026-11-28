@@ -8,18 +8,25 @@ A surname list alone is far too noisy -- 方法, 方案, 方面, 目标, 时间
 all start with a one-character surname. The name has to be a surname
 followed by characters that actually occur in given names.
 """
+import os
 import re
 import sqlite3
 import sys
 from collections import Counter
 from pathlib import Path
 
-sys.path.insert(0, r"D:\AI\astor-memory")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from astor_memory.nest.visibility_classifier import (
     AUTO_COMMONS_KINDS, has_pii, has_emotion, has_geographic, has_first_person,
 )
 
-RT = Path(r"D:\AI\Astor-Memory-Runtime")
+# The runtime tree is operator-specific; it comes from the environment.
+_RT_DIR = os.environ.get("ASTOR_RUNTIME_DIR", "")
+if not _RT_DIR:
+    raise SystemExit(
+        "set ASTOR_RUNTIME_DIR to the astor runtime tree, e.g. "
+        "ASTOR_RUNTIME_DIR=/path/to/Astor-Memory-Runtime")
+RT = Path(_RT_DIR)
 
 # one-character surnames that are common enough to collide with ordinary
 # words -- kept, but the given-name characters below do the real work
