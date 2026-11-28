@@ -11478,6 +11478,10 @@ def create_app(astor_dir: str | None = None) -> Flask:
             # so reload never silently swaps to a different venv.
             py_exe = sys.executable  # use the same Python that's running this server
             cmd = [py_exe, '-m', 'astor_memory.server'] + sys.argv[1:]
+            # Tell the respawned server it may evict whoever holds the
+            # port. A plain start must not do that -- see main().
+            _respawn_env = dict(_os.environ)
+            _respawn_env['ASTOR_RECLAIM_PORT'] = '1'
             try:
                 # NOTE: do NOT pass close_fds=True here. pythonw.exe keeps
                 # references to sys.stdout/sys.stderr; closing those fds
@@ -11486,7 +11490,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 # ``_sys.stderr.write(...)`` for debug logging). Default
                 # close_fds=False on Windows is the safe choice — the
                 # child inherits stdio handles so sys.stderr stays valid.
-                _sp.Popen(cmd)
+                _sp.Popen(cmd, env=_respawn_env)
             except Exception:
                 # Respawn failed; do nothing (current process keeps running)
                 return
@@ -13780,10 +13784,17 @@ def _reclaim_port(port: int) -> list[int]:
     if not pids:
         return []
     killed: list[int] = []
+    _is_win = _os_rp.name == 'nt'
     for pid in sorted(pids):
         try:
-            _sp_rp.run(['taskkill', '/PID', str(pid), '/F'],
-                       capture_output=True, text=True, timeout=15)
+            if _is_win:
+                _sp_rp.run(['taskkill', '/PID', str(pid), '/F'],
+                           capture_output=True, text=True, timeout=15)
+            else:
+                # SIGTERM, not SIGKILL: the server should shut its
+                # listener down cleanly.
+                import signal as _sig
+                _os_rp.kill(pid, _sig.SIGTERM)
             killed.append(pid)
         except Exception:
             continue
@@ -13927,13 +13938,21 @@ def main():
     #
     # Only processes actually LISTENING on this port are touched, and
     # never this process. Nothing else on this box binds 7803.
-    try:
-        _evicted = _reclaim_port(args.port)
-        if _evicted:
-            print(f'   port {args.port}: evicted {len(_evicted)} stale server(s) '
-                  f'{_evicted}', flush=True)
-    except Exception as _rc_exc:
-        print(f'   port reclaim skipped: {_rc_exc}', flush=True)
+    #
+    # Only a RELOAD product reclaims the port. A plain start (the CI
+    # job, the watchdog's first spawn, a developer's own run) must not
+    # touch it: the test suite starts several astor servers, and one
+    # server evicting another would fail a test that has nothing to do
+    # with ports. The reload path sets ASTOR_RECLAIM_PORT=1 for exactly
+    # this case.
+    if _os.environ.get('ASTOR_RECLAIM_PORT') == '1':
+        try:
+            _evicted = _reclaim_port(args.port)
+            if _evicted:
+                print(f'   port {args.port}: evicted {len(_evicted)} stale server(s) '
+                      f'{_evicted}', flush=True)
+        except Exception as _rc_exc:
+            print(f'   port reclaim skipped: {_rc_exc}', flush=True)
 
     _waitress.serve(app, host=args.host, port=args.port, threads=_threads,
                     ident=None, cleanup_interval=30)

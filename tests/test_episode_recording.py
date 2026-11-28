@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from pathlib import Path
 import tempfile
 import unittest
 
@@ -261,6 +262,31 @@ class TestEpisodeRecordingHook(unittest.TestCase):
         left = self.conn.execute(
             "SELECT count(*) FROM episodes WHERE id = ?", (ep_b,)).fetchone()[0]
         self.assertEqual(left, 1, "an unrelated episode must survive")
+
+    def test_plain_start_does_not_reclaim_the_port(self):
+        """Only a RELOAD product may evict whoever holds the port.
+
+        The test suite starts several astor servers, and the CI job
+        starts one. A plain start that evicted the port holder would
+        kill a sibling server and fail a test that has nothing to do
+        with ports. The reload path opts in with ASTOR_RECLAIM_PORT=1.
+        """
+        import astor_memory.server as srv
+
+        src = Path(srv.__file__).read_text(encoding="utf-8")
+        self.assertIn("ASTOR_RECLAIM_PORT", src)
+        # The gate must be an environment check, not an unconditional call.
+        self.assertIn("if _os.environ.get('ASTOR_RECLAIM_PORT') == '1':", src)
+        # And the respawn must set it for its child.
+        self.assertIn("_respawn_env['ASTOR_RECLAIM_PORT'] = '1'", src)
+
+    def test_reclaim_port_is_cross_platform(self):
+        """CI runs on ubuntu, where taskkill does not exist."""
+        import astor_memory.server as srv
+
+        src = Path(srv.__file__).read_text(encoding="utf-8")
+        self.assertIn("taskkill", src)
+        self.assertIn("SIGTERM", src)
 
     def test_episode_write_is_cheap(self):
         """The hook runs on the write hot path: one INSERT must be ~ms, not
