@@ -57,6 +57,16 @@ SERVER = os.environ.get("ASTOR_SERVER", "http://127.0.0.1:7803")
 EVAL_SET = TESTS_DIR / "eval_set.jsonl"
 
 
+def _git_exe() -> str:
+    """A git executable that actually runs (see astor_memory._internal.git_bin)."""
+    import sys as _sys_g
+    _here = Path(__file__).resolve().parent.parent
+    if str(_here) not in _sys_g.path:
+        _sys_g.path.insert(0, str(_here))
+    from astor_memory._internal.git_bin import find_git
+    return find_git()
+
+
 def load_eval_set(path: Path | None = None) -> list[dict]:
     with open(path or EVAL_SET, encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
@@ -67,7 +77,7 @@ def _git_commit_hash() -> str | None:
     try:
         import subprocess
         r = subprocess.run(
-                    ["git", "rev-parse", "HEAD"],
+                    [_git_exe(), "rev-parse", "HEAD"],
                     cwd=str(ROOT), capture_output=True, text=True, timeout=5,
                 )
         return r.stdout.strip() if r.returncode == 0 else None
