@@ -5370,7 +5370,14 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 from .nest.episodes import link_fact_to_episode as _ep_link
                 for _ep_id in _ep_ids_for_link:
                     for _fid in fact_ids:
-                        _ep_link(bus.conn, _ep_id, int(_fid))
+                        # _f_bus, not bus: when the content classifier
+                        # routes a fact to the private tier, the fact and
+                        # its episode live in a DIFFERENT database from the
+                        # one the caller asked for. Linking through bus
+                        # would write into a table that does not hold the
+                        # episode, and the fact would silently lose its
+                        # trail back to the turn.
+                        _ep_link(_f_bus.conn, _ep_id, int(_fid))
             except Exception as _ep_link_exc:
                 _safe_stderr_write(f'[astor.server] episode link failed (non-fatal): {type(_ep_link_exc).__name__}: {_ep_link_exc}\n')
 
