@@ -831,6 +831,7 @@ class AstorBus:
         except Exception as e:
             # Embedding failure should not block fact storage; queue for
             # replay + write audit row.
+            import traceback
             try:
                 from . import cascade as _cascade
                 _cascade.enqueue(
@@ -851,7 +852,14 @@ class AstorBus:
                 actor=promoted_by or 'system',
                 target_type='canonical',
                 target_id=canonical_id,
-                metadata={'error': str(e), 'queued_for_replay': True},
+                metadata={
+                    'error': str(e),
+                    'queued_for_replay': True,
+                    # The stack, so a failure can be traced next time.
+                    # Without it the audit row says only "NoneType object
+                    # has no attribute 'execute'" and the cause is gone.
+                    'traceback': traceback.format_exc()[-800:],
+                },
             )
 
         with self.transaction() as c:
