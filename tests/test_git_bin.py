@@ -54,15 +54,27 @@ def test_a_broken_git_on_path_is_skipped():
     import tempfile
 
     with tempfile.TemporaryDirectory() as td:
-        broken = Path(td) / "git.exe"
-        broken.write_bytes(b"not a real executable")
+        # The broken git has to be broken the way THIS platform breaks
+        # one, or the test proves nothing: a Windows git.exe that cannot
+        # start, a POSIX script that exits non-zero. (The first version
+        # of this test hard-coded git.exe and wrote garbage bytes, so on
+        # Linux shutil.which() never saw it and the test failed in
+        # setup -- across all four CI Python versions.)
+        if os.name == "nt":
+            broken = Path(td) / "git.exe"
+            broken.write_bytes(b"not a real executable")
+        else:
+            broken = Path(td) / "git"
+            broken.write_text("#!/bin/sh\nexit 1\n")
+            broken.chmod(0o755)
         old_path = os.environ["PATH"]
         os.environ["PATH"] = td + os.pathsep + old_path
         try:
             # The broken one is what shutil.which() sees now.
             which = shutil.which("git")
-            assert which and Path(which).name.lower() == "git.exe", (
-                "test setup failed: the broken git is not first on PATH"
+            assert which and Path(which).name.lower() in ("git", "git.exe"), (
+                "test setup failed: the broken git is not first on PATH "
+                f"(which={which})"
             )
             import astor_memory._internal.git_bin as gb
             gb._cached = None          # the cache would hide the change
