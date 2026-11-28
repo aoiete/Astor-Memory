@@ -46,8 +46,78 @@ def _safe_count(cu, sql: str) -> int:
         return 0
 
 
-def _summarize_embedding_failures(cu) -> dict:
-    """Group embedding_failed records by error message + show timeline."""
+def _active_embedding_state(cu, astor_dir=None, user: str | None = None,
+                            last_failure: str | None = None) -> dict:
+    """How much embedding damage is LIVE right now.
+
+    The `embedding_failed` audit rows are a permanent record: every
+    failure ever written stays in audit_log, so their count never falls
+    and cannot answer "is anything broken now?". Two numbers can:
+
+      cascade_pending          rows in cascade_state still waiting for a
+                               replay -- the queue that is actually
+                               outstanding
+      facts_missing_embedding  live facts with no vector in the nest
+                               store, i.e. content the semantic index
+                               cannot reach
+
+    Both are per-tier and cheap: the first is one COUNT on the same
+    database, the second is a NOT EXISTS against the nest DB.
+    """
+    out = {
+        "cascade_pending": 0,
+        "facts_missing_embedding": 0,
+        "live_facts": 0,
+        "last_failure": last_failure,
+        "scope": user,
+        "nest_db_found": False,
+    }
+    try:
+        out["cascade_pending"] = cu.execute(
+            "SELECT count(*) FROM cascade_state WHERE status = 'pending'"
+        ).fetchone()[0]
+    except Exception:
+        pass
+    try:
+        out["live_facts"] = cu.execute(
+            "SELECT count(*) FROM memory_canonical WHERE tombstoned = 0"
+        ).fetchone()[0]
+    except Exception:
+        pass
+    if astor_dir is None or not user:
+        return out
+    try:
+        nest_db = (astor_dir / "users" / user / "memory" / f"astor_nest_{user}.db")
+        if not nest_db.exists():
+            return out
+        out["nest_db_found"] = True
+        conn = cu.connection
+        conn.execute("ATTACH DATABASE ? AS nestdb", (str(nest_db),))
+        try:
+            cols = {row[1] for row in conn.execute("PRAGMA nestdb.table_info(embeddings)")}
+            key = "fact_id" if "fact_id" in cols else ("id" if "id" in cols else None)
+            if key:
+                out["facts_missing_embedding"] = conn.execute(
+                    "SELECT count(*) FROM memory_canonical m "
+                    "WHERE m.tombstoned = 0 AND NOT EXISTS ("
+                    "  SELECT 1 FROM nestdb.embeddings e WHERE e." + key + " = m.id)"
+                ).fetchone()[0]
+        finally:
+            conn.execute("DETACH DATABASE nestdb")
+    except Exception:
+        pass
+    return out
+
+
+def _summarize_embedding_failures(cu, astor_dir=None, user: str | None = None) -> dict:
+    """Group embedding_failed records by error message + show timeline.
+
+    `total` is a CUMULATIVE audit count: every failure ever recorded
+    stays in audit_log, so it never falls and says nothing about the
+    present. Read `active` for that -- `cascade_pending` is the replay
+    queue still outstanding, `facts_missing_embedding` is live content
+    the semantic index cannot reach.
+    """
     from collections import Counter
     import json as _json
     rows = cu.execute(
@@ -67,8 +137,12 @@ def _summarize_embedding_failures(cu) -> dict:
         timeline[r[1][:10]] += 1
         if not meta.get("queued_for_replay", False):
             targets_with_no_replay.append((r[0], r[1], r[2]))
+    _last_failure = rows[0][1][:10] if rows else None
     return {
         "total": len(rows),
+        "total_is_cumulative": True,
+        "active": _active_embedding_state(cu, astor_dir, user, _last_failure),
+        "last_failure": _last_failure,
         "errors": errors.most_common(),
         "by_day": sorted(timeline.items(), reverse=True)[:14],
         "no_replay_queued": len(targets_with_no_replay),
