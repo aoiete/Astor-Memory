@@ -7921,7 +7921,16 @@ def create_app(astor_dir: str | None = None) -> Flask:
                     try:
                         from .nest.embeddings import astor_get_embedding_model
                         _model = astor_get_embedding_model()
-                        _qe2 = _model.encode([_rewrite_used])[0]
+                        # fastembed's TextEmbedding has no .encode() --
+                        # that is sentence-transformers' API. fastembed's
+                        # .embed() returns a GENERATOR of vectors, so the
+                        # first one has to be pulled out of it. The old
+                        # .encode() call raised AttributeError into the
+                        # bare `except Exception: pass` below, so this
+                        # vector-augmented second pass never ran: a query
+                        # like "how did my poker session go" was rewritten
+                        # and then the rewrite was never searched.
+                        _qe2 = list(_model.embed([_rewrite_used]))[0]
                         _nest2 = nest
                         if _nest2 is not None:
                             _hits2 = _nest2.search(_qe2, limit=top_k)
@@ -12370,8 +12379,14 @@ def create_app(astor_dir: str | None = None) -> Flask:
             "sys.path.insert(0, %r);"
             "from astor_memory.nest.embeddings import astor_get_embedding_model as g;"
             "m=g();"
-            "v=m.encode(['astor warmup probe']);"
-            "print(getattr(v,'shape',(0,0))[1])" % str(Path(__file__).resolve().parent.parent)
+            # fastembed's TextEmbedding has no .encode() (that is
+            # sentence-transformers' API); .embed() yields a generator of
+            # 1-D vectors, so the probe takes the first one and reads its
+            # length from shape[0]. The old .encode() call raised
+            # AttributeError, the child exited non-zero, and the warmup
+            # reported SKIPPED with the real cause hidden.
+            "v=list(m.embed(['astor warmup probe']))[0];"
+            "print(getattr(v,'shape',(0,))[0])" % str(Path(__file__).resolve().parent.parent)
         )
         _v1679_p = _v1679_sp.run(
             [_v1679_sys.executable, "-c", _v1679_probe],
