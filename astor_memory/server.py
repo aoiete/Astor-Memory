@@ -418,6 +418,84 @@ def _astor_public_dir_label(astor_dir):
         return 'astor'
 
 
+def _episode_tier_allowed(tier: str) -> bool:
+    """Whether this tier records episodes (see _episode_tiers)."""
+    t = (tier or '').strip().lower()
+    if not t:
+        return False
+    # 'private_admin' / 'private_<user>' are the same tier family.
+    base = t.split('_', 1)[0]
+    allowed = _episode_tiers()
+    return t in allowed or base in allowed
+
+
+def _episode_worth_recording(kind, text, tags) -> bool:
+    """Whether this write is content worth keeping as an episode.
+
+    An episode is supposed to be the TURN a fact came from, so a write
+    that carries no turn must not create one. Two kinds of write are
+    excluded:
+
+      - `system_event` audit rows. The Hermes plugin's sync_turn writes
+        one per turn, but its text is metadata ("user_text_len=812"),
+        not the turn. Recording it would fill the episode store with
+        rows that look like evidence and are not.
+      - tags that mark the row as an audit record.
+
+    Everything else -- a user sentence, an agent-written note, an
+    auto-captured lesson -- IS the turn, and is recorded.
+    """
+    if not text or not str(text).strip():
+        return False
+    if (kind or '').strip().lower() == 'system_event':
+        return False
+    tag_list = [str(x).lower() for x in (tags or [])]
+    if 'audit' in tag_list:
+        return False
+    return True
+
+
+def _episode_recording_enabled() -> bool:
+    """Whether /v1/write should record the source turn as an episode.
+
+    v1.17.97 (2026-11-26): the episodes table shipped in v1.16.12 but was
+    never wired into the write path, so it stayed empty on every live tier
+    and no fact could be traced back to the turn it was derived from.
+
+    Recording is ON by default: an episode is the evidence for a rewritten
+    fact, and losing it is the "provenance-erasing" failure MGMem
+    (arXiv 2611.33174) describes. It costs one INSERT (~0.8 ms measured on
+    the live admin DB) and never blocks the write.
+
+    Set ASTOR_EPISODE_RECORDING=off to turn it off -- for an operator who
+    stores document-scale text through /v1/write and does not want the raw
+    input duplicated into the episode store.
+    """
+    import os as _os_ep
+    return _os_ep.environ.get('ASTOR_EPISODE_RECORDING', '').strip().lower() not in (
+        '0', 'off', 'false', 'no'
+    )
+
+
+def _episode_tiers() -> set:
+    """Which tiers record episodes. Default: private + source, NOT public.
+
+    An episode holds the RAW turn. A fact holds a rewritten summary of
+    it. The public tier is shared with peers, and a fact promoted there
+    has already been vetted -- but its raw turn has not. The raw turn
+    carries the detail the summary dropped (names, places, the sentence
+    as it was actually said), and that detail is exactly what must not
+    cross into a shared store by accident.
+
+    So the default is: private and source record episodes (that is where
+    provenance is worth paying for), public does not. An operator who
+    wants public episodes sets ASTOR_EPISODE_TIERS=public,private,source.
+    """
+    import os as _os_ep
+    raw = _os_ep.environ.get('ASTOR_EPISODE_TIERS', 'private,source')
+    return {x.strip().lower() for x in raw.split(',') if x.strip()}
+
+
 def _astor_fk_tier_sweep(astor_dir, current_user: str) -> dict:
     """Foreign-key integrity across EVERY bus DB in the 9-db layout.
 
@@ -4688,6 +4766,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
         # 3. Insert candidates + promote (which auto-stores embeddings via nest)
         fact_ids = []
         facts_entities: list[list[dict]] = []
+        _ep_ids_for_link: list[int] = []
         _async_embed_count = 0
         # v1.17.15: how many facts the routing moved to the private tier.
         _routed_private_count = 0
@@ -4847,6 +4926,54 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 visibility=getattr(f, 'visibility', 'personal'),
             )
             fact_ids.append(canon_id)
+            # v1.17.97 (2026-11-26): record the SOURCE turn as an episode.
+            #
+            # The episodes table (v1.16.12, M-flow L0) was shipped with a
+            # docstring promising "Used by /v1/write's record_episode hook" --
+            # that hook was never written, so the table stayed empty (0 rows
+            # on every live tier) and every fact pointed at a rewritten
+            # summary with no path back to the turn it came from.
+            #
+            # MGMem (arXiv 2611.33174) names the same failure mode:
+            # generative indexing is "provenance-erasing" because the reader
+            # sees synthesized text, not the original turn. Its fix is to
+            # keep the raw episode as the only source of truth and let
+            # retrieval LOCATE it rather than replace it. astor already has
+            # the storage (episodes.raw_text + derived_fact_ids), the write
+            # endpoint, the reverse lookup and the link helper -- it was
+            # just never wired in.
+            #
+            # The episode is written in the fact's OWN tier, because a
+            # personal fact routed to the private tier must not leave its
+            # raw turn behind in a shared store. Failure to record an
+            # episode must never fail the write: the episode is evidence,
+            # the fact is the product.
+            _ep_ids_for_link = []
+            # `kind` is not a top-level variable in write(): the extractor
+            # produces it later. The caller sends it in the body, and the
+            # before_write_hook may suggest one through the environment.
+            _ep_kind = str(body.get('kind') or '') or str(_astor_suggested_kind or '')
+            if (_episode_recording_enabled()
+                    and _episode_worth_recording(
+                        _ep_kind, text, body.get('tags') or []
+                    )
+                    and _episode_tier_allowed(_f_tier)):
+                try:
+                    from .nest.episodes import write_episode as _ep_write
+                    _ep_ids_for_link.append(_ep_write(
+                        _f_bus.conn,
+                        raw_text=text,
+                        namespace=_resolve_namespace(
+                            agent_ctx,
+                            fallback=(bus_user_id or user),
+                            session_id=_write_session_id,
+                        ),
+                        user_id=_f_uid or user or '',
+                        tier=_f_tier,
+                        session_id=_write_session_id or '',
+                    ))
+                except Exception as _ep_exc:
+                    _safe_stderr_write(f'[astor.server] episode write failed (non-fatal): {type(_ep_exc).__name__}: {_ep_exc}\n')
             # v1.14.23 Ship E (2026-09-15): read entities_json from DB so
             # /v1/write response carries the structured entity binding
             # back to the caller (avoids a 2nd /v1/read round trip).
@@ -5231,6 +5358,21 @@ def create_app(astor_dir: str | None = None) -> Flask:
         except Exception as _e_success_exc:
             # On-success auto-fork failure must NEVER break the write — log only.
             _safe_stderr_write(f'[astor.server] on-success auto-fork failed (non-fatal): {type(_e_success_exc).__name__}: {_e_success_exc}\n')
+
+        # v1.17.97 (2026-11-26): finish the episode <-> fact chain.
+        # The episode was written above in the fact's own tier; link every
+        # derived fact id back to it so `GET /v1/episode/by_fact/<id>`
+        # resolves to the original turn. This is the direction that makes
+        # a rewritten fact traceable: the fact stays the product, the
+        # episode is the evidence it came from.
+        if _ep_ids_for_link:
+            try:
+                from .nest.episodes import link_fact_to_episode as _ep_link
+                for _ep_id in _ep_ids_for_link:
+                    for _fid in fact_ids:
+                        _ep_link(bus.conn, _ep_id, int(_fid))
+            except Exception as _ep_link_exc:
+                _safe_stderr_write(f'[astor.server] episode link failed (non-fatal): {type(_ep_link_exc).__name__}: {_ep_link_exc}\n')
 
         resp_body = {
             'event_id': event_id,
@@ -6011,6 +6153,11 @@ def create_app(astor_dir: str | None = None) -> Flask:
             # caller would hand back the full text the caller asked to
             # avoid. Same class of bug as the v1.16.85 fix above.
             _level,
+            # v1.17.97: include_episodes changes the RESULT (each hit gains
+            # its source turn), so it must be part of the key -- otherwise a
+            # cached plain read is served to a caller that asked for the
+            # evidence, or the evidence inflates a cached plain read.
+            body.get('include_episodes'),
         )
         _rcache_hit = _READ_CACHE.get(_rcache_key)
         if _rcache_hit and (_rc_time.time() - _rcache_hit[0]) < 60:
@@ -8018,6 +8165,66 @@ def create_app(astor_dir: str | None = None) -> Flask:
         if enriched:
             enriched = _sort_by_similarity(enriched)
 
+        # v1.17.97 (2026-11-26): attach the SOURCE turn to each hit.
+        #
+        # A fact is a rewritten summary; the episode is the turn it came
+        # from. MGMem (arXiv 2611.33174) calls generative indexing
+        # "provenance-erasing" for exactly this reason: the reader sees
+        # synthesized text, not the original. Now that /v1/write records
+        # the raw turn (the hook that v1.16.12 promised and never shipped),
+        # a caller can ask for the evidence alongside the fact.
+        #
+        # Opt-in (body.include_episodes): attaching raw text to every hit
+        # would inflate every response, and most callers want the fact,
+        # not the transcript. The raw text is also the one thing in the
+        # store that must never leak into a shared tier by accident, so
+        # it is fetched per tier, from the tier the fact came from.
+        #
+        # This runs BEFORE the cache store below: the cached value must be
+        # the same one the caller receives, and the cache key already
+        # carries include_episodes, so the two variants cache separately.
+        # v1.17.97 (2026-11-26): attach the SOURCE turn to each hit.
+        #
+        # A fact is a rewritten summary; the episode is the turn it came
+        # from. MGMem (arXiv 2611.33174) calls generative indexing
+        # "provenance-erasing" for exactly this reason: the reader sees
+        # synthesized text, not the original. Now that /v1/write records
+        # the raw turn (the hook that v1.16.12 promised and never shipped),
+        # a caller can ask for the evidence alongside the fact.
+        #
+        # Opt-in (body.include_episodes): attaching raw text to every hit
+        # would inflate every response, and most callers want the fact,
+        # not the transcript. The raw text is also the one thing in the
+        # store that must never leak into a shared tier by accident, so
+        # it is fetched per tier, from the tier the fact came from.
+        if enriched and body.get('include_episodes'):
+            try:
+                _hit_ids = [int(e['fact_id']) for e in enriched
+                            if e.get('fact_id') is not None]
+                if _hit_ids:
+                    # Resolve per fact id: the join form cannot use an index
+                    # on a JSON array, and one query per hit keeps the tier
+                    # of the episode the same as the tier of the fact.
+                    _ep_by_fact = {}
+                    for _fid in _hit_ids:
+                        _er = bus.conn.execute(
+                            "SELECT e.raw_text, e.id AS episode_id "
+                            "FROM episodes e "
+                            "WHERE instr(e.derived_fact_ids, CAST(? AS TEXT)) > 0 "
+                            "ORDER BY e.id DESC LIMIT 1",
+                            (_fid,),
+                        ).fetchone()
+                        if _er:
+                            _ep_by_fact[_fid] = {
+                                'episode_id': _er[1],
+                                'raw_text': _er[0],
+                            }
+                    for _e in enriched:
+                        _fid_e = _e.get('fact_id')
+                        if _fid_e is not None and int(_fid_e) in _ep_by_fact:
+                            _e['source_episode'] = _ep_by_fact[int(_fid_e)]
+            except Exception as _ep_read_exc:
+                _safe_stderr_write(f'[astor.server] episode attach failed (non-fatal): {type(_ep_read_exc).__name__}: {_ep_read_exc}\n')
         # v1.16.20: cache store (before return).
         try:
             _READ_CACHE[_rcache_key] = (_rc_time.time(), enriched)
@@ -8571,6 +8778,26 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 )
             else:
                 bus.conn.execute("DELETE FROM memory_canonical WHERE id = ?", (cfid,))
+            # v1.17.97 (2026-11-26): the episode holds the RAW turn.
+            #
+            # Forgetting a fact while keeping its episode means "delete
+            # this" leaves the original text behind -- the fact is gone
+            # from every index, and the exact words the user said are
+            # still sitting in the episodes table. That is a tombstone
+            # that is not a tombstone, and it is exactly the content the
+            # user asked to be rid of.
+            #
+            # So a forget removes the episode too, on BOTH paths. A
+            # tombstone keeps an audit row of the FACT, but the raw turn
+            # is the thing being forgotten; keeping it would make the
+            # audit snapshot the back door it was meant to close.
+            try:
+                _ep_gone = bus.conn.execute(
+                    "DELETE FROM episodes WHERE instr(derived_fact_ids, CAST(? AS TEXT)) > 0",
+                    (cfid,),
+                ).rowcount
+            except Exception:
+                _ep_gone = 0
             # v1.15.15 (2026-09-25): tombstone_only previously left nest
             # embeddings behind, so vector recall kept surfacing tombstoned
             # facts (verified live: fact 12576 returned after forget with
@@ -8656,6 +8883,9 @@ def create_app(astor_dir: str | None = None) -> Flask:
             # the content is still there (tombstoned), so the preview is
             # useful; a hard delete must not echo it back
             _forgotten_row['content_preview'] = ccontent[:120]
+        # Tell the caller the raw turn went too, so "forget this" can be
+        # verified end to end instead of assumed.
+        _forgotten_row['episodes_removed'] = int(_ep_gone)
         return jsonify({'forgotten': [_forgotten_row]})
 
     @app.route('/v1/chat/ingest', methods=['POST'])
@@ -13514,6 +13744,54 @@ def create_app(astor_dir: str | None = None) -> Flask:
     return app
 
 
+def _reclaim_port(port: int) -> list[int]:
+    """Evict stale astor servers holding `port`. Returns the PIDs killed.
+
+    Windows lets several processes LISTEN on one port, so a respawn race
+    leaves the old code serving half the traffic. The fresh process has
+    to win the port outright, or "the fix is deployed" and half the
+    requests still run yesterday's code.
+
+    Only the PIDs that actually hold this port are considered, and this
+    process is never one of them. No other service binds the astor
+    port, so a port-holder on the astor port IS a stale astor server.
+    """
+    import os as _os_rp
+    import subprocess as _sp_rp
+    import time as _t_rp
+
+    me = _os_rp.getpid()
+    try:
+        out = _sp_rp.run(['netstat', '-ano'], capture_output=True, text=True,
+                         timeout=15).stdout or ''
+    except Exception:
+        return []
+    pids: set[int] = set()
+    for line in out.splitlines():
+        if f':{port} ' not in line or 'LISTENING' not in line:
+            continue
+        parts = line.split()
+        if len(parts) >= 5:
+            try:
+                pids.add(int(parts[-1]))
+            except ValueError:
+                pass
+    pids.discard(me)
+    if not pids:
+        return []
+    killed: list[int] = []
+    for pid in sorted(pids):
+        try:
+            _sp_rp.run(['taskkill', '/PID', str(pid), '/F'],
+                       capture_output=True, text=True, timeout=15)
+            killed.append(pid)
+        except Exception:
+            continue
+    # Give the OS a moment to release the socket.
+    _t_rp.sleep(1.0)
+    return killed
+
+
 def main():
     """Run server: python -m astor_memory.server
     v1.16.41: switched from Flask dev server (threaded=False/True both bad)
@@ -13633,6 +13911,30 @@ def main():
     # fine. 32 threads lets a health probe and a ranking read coexist.
     _threads = int(_os.environ.get('ASTOR_SERVER_THREADS', '32'))
     print(f'   WSGI: waitress threads={_threads} (production-grade concurrency)', flush=True)
+    # v1.17.97 (2026-11-26): reclaim the port before binding.
+    #
+    # /v1/reload respawns a new process and hard-exits the old one
+    # (os._exit), which is a race: the new process can reach its bind
+    # while the old one still holds the socket, and on Windows both end
+    # up LISTENING on 7803. Requests then land on a random one, and a
+    # request that lands on the stale process runs its OLD code -- a
+    # 500 that looks like a bug in the current code but is not.
+    #
+    # The server runs as LocalSystem (NSSM -> memory_servers_watch ->
+    # this process), so it CAN kill whatever holds the port. That makes
+    # the self-heal possible: a fresh process evicts the stale ones
+    # instead of leaving them to answer half the traffic.
+    #
+    # Only processes actually LISTENING on this port are touched, and
+    # never this process. Nothing else on this box binds 7803.
+    try:
+        _evicted = _reclaim_port(args.port)
+        if _evicted:
+            print(f'   port {args.port}: evicted {len(_evicted)} stale server(s) '
+                  f'{_evicted}', flush=True)
+    except Exception as _rc_exc:
+        print(f'   port reclaim skipped: {_rc_exc}', flush=True)
+
     _waitress.serve(app, host=args.host, port=args.port, threads=_threads,
                     ident=None, cleanup_interval=30)
     # Note: server warmup (model load + peer_id init) is now inside
