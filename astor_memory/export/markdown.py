@@ -48,6 +48,16 @@ SPECIAL_KINDS = (
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
+def _git_exe() -> str:
+    """A git executable that actually runs (see astor_memory._internal.git_bin)."""
+    import sys as _sys_g
+    _here = Path(__file__).resolve().parent.parent
+    if str(_here) not in _sys_g.path:
+        _sys_g.path.insert(0, str(_here))
+    from astor_memory._internal.git_bin import find_git
+    return find_git()
+
+
 def _slug(text: str, limit: int = 40) -> str:
     s = _SLUG_RE.sub("-", (text or "").lower()).strip("-")
     return (s[:limit].rstrip("-") or "x")
@@ -287,9 +297,9 @@ def _git_commit(out_dir: Path) -> bool:
     """
     try:
         if not (out_dir / ".git").exists():
-            subprocess.run(["git", "init", "-q"], cwd=str(out_dir), check=True,
+            subprocess.run([_git_exe(), "init", "-q"], cwd=str(out_dir), check=True,
                            capture_output=True, timeout=60)
-        add = subprocess.run(["git", "add", "-A"], cwd=str(out_dir),
+        add = subprocess.run([_git_exe(), "add", "-A"], cwd=str(out_dir),
                              capture_output=True, timeout=60)
         if add.returncode != 0:
             return False
@@ -297,11 +307,11 @@ def _git_commit(out_dir: Path) -> bool:
         # An explicit identity: a bare `git commit` fails on a machine
         # that never set user.name, and the export would silently end
         # up with no commit at all.
-        subprocess.run(["git", "-c", "user.name=astor-export",
+        subprocess.run([_git_exe(), "-c", "user.name=astor-export",
                         "-c", "user.email=astor@localhost",
                         "commit", "-q", "-m", msg],
                        cwd=str(out_dir), capture_output=True, timeout=60)
-        chk = subprocess.run(["git", "log", "--oneline", "-1"], cwd=str(out_dir),
+        chk = subprocess.run([_git_exe(), "log", "--oneline", "-1"], cwd=str(out_dir),
                               capture_output=True, text=True, timeout=60)
         return bool((chk.stdout or "").strip())
     except Exception:

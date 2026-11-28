@@ -32,6 +32,23 @@ REPO = Path(__file__).resolve().parent.parent
 TESTS = REPO / "tests"
 
 
+def _git_exe() -> str:
+    """A git executable that actually runs.
+
+    shutil.which() returns the first git.exe on PATH, which on this host
+    is a portable git under an agent tool directory that fails to start
+    (CreateProcess -> PermissionError). The bash shell resolves PATH
+    differently and lands on the working Git-for-Windows install, so the
+    same command works from a shell and dies from Python.
+    """
+    import sys as _sys_g
+    _here = Path(__file__).resolve().parent.parent
+    if str(_here) not in _sys_g.path:
+        _sys_g.path.insert(0, str(_here))
+    from astor_memory._internal.git_bin import find_git
+    return find_git()
+
+
 def _load_runner():
     spec = importlib.util.spec_from_file_location("_er_hash_test", TESTS / "eval_runner.py")
     mod = importlib.util.module_from_spec(spec)
@@ -143,14 +160,14 @@ def test_the_scoring_rules_have_not_changed_since_the_last_oracle_commit():
     today's rules -- which is what re-seeding their hash claims.
     """
     out = subprocess.run(
-        ["git", "log", "-1", "--format=%H", "--", "tests/eval_oracle.py"],
+        [_git_exe(), "log", "-1", "--format=%H", "--", "tests/eval_oracle.py"],
         capture_output=True, text=True, cwd=str(REPO)).stdout.strip()
     assert out, "no commit touching eval_oracle.py was found"
 
     def at(rev: str) -> str:
-        runner = subprocess.run(["git", "show", f"{rev}:tests/eval_runner.py"],
+        runner = subprocess.run([_git_exe(), "show", f"{rev}:tests/eval_runner.py"],
                                 capture_output=True, text=True, cwd=str(REPO)).stdout
-        oracle = subprocess.run(["git", "show", f"{rev}:tests/eval_oracle.py"],
+        oracle = subprocess.run([_git_exe(), "show", f"{rev}:tests/eval_oracle.py"],
                                  capture_output=True, text=True, cwd=str(REPO)).stdout
         return _surface_hash(runner, oracle)
 

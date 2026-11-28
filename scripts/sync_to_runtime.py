@@ -134,7 +134,7 @@ def _walk_tracked_files(root: Path) -> list[Path]:
     tracked = set()
     try:
         import subprocess as _sp
-        out = _sp.run(["git", "ls-files", "-z"], cwd=str(root),
+        out = _sp.run([_git_exe(), "ls-files", "-z"], cwd=str(root),
                       capture_output=True, timeout=120)
         if out.returncode == 0:
             tracked = {p for p in out.stdout.decode("utf-8").split("\0") if p}
@@ -317,6 +317,23 @@ def _is_editable_install(src) -> bool:
         return str(mod_path).startswith(str(src_res))
 
 
+def _git_exe() -> str:
+    """A git executable that actually runs.
+
+    shutil.which() returns the first git.exe on PATH, which on this host
+    is a portable git under an agent tool directory that fails to start
+    (CreateProcess -> PermissionError). The bash shell resolves PATH
+    differently and lands on the working Git-for-Windows install, so the
+    same command works from a shell and dies from Python.
+    """
+    import sys as _sys_g
+    _here = Path(__file__).resolve().parent.parent
+    if str(_here) not in _sys_g.path:
+        _sys_g.path.insert(0, str(_here))
+    from astor_memory._internal.git_bin import find_git
+    return find_git()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--src', type=Path, default=None,
@@ -397,7 +414,7 @@ def main() -> int:
 
     if args.git_diff:
         # Only sync files in the current git diff
-        r = subprocess.run(['git', '-C', str(args.src), 'diff', '--name-only'],
+        r = subprocess.run([_git_exe(), '-C', str(args.src), 'diff', '--name-only'],
                            capture_output=True, text=True, timeout=15)
         if r.returncode != 0:
             _log(f'git diff failed: {r.stderr.strip()}')
