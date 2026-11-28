@@ -19,7 +19,7 @@ from pathlib import Path
 
 PLUGIN = Path(os.environ.get(
     "HERMES_HOME",
-    r"C:/Users/TheNuts/AppData/Local/hermes")) / "plugins" / "bot_binding_auth" / "__init__.py"
+    str(Path.home() / "AppData" / "Local" / "hermes"))) / "plugins" / "bot_binding_auth" / "__init__.py"
 
 
 def _load_plugin():

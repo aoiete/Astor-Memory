@@ -6341,8 +6341,9 @@ def create_app(astor_dir: str | None = None) -> Flask:
         nest = astor_nest(tier=tier, user_id=user_id)
         bus = astor_bus(tier=tier, user_id=user_id)
         # v1.17.42: facts the user reported as not working are marked
-        # status='inactive' by the astor-feedback hook (D:/AI/admin/
-        # hermes-config/hooks/astor-feedback). The hook's contract says
+        # status='inactive' by the astor-feedback hook (the hook lives
+        # under the hermes-config hooks/astor-feedback directory). The
+        # hook's contract says
         # they stay recallable but are labelled, so the agent can see
         # them and reason about them without treating them as current
         # truth. Nothing downstream read that column: the recall path

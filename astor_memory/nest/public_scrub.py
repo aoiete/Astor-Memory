@@ -35,7 +35,7 @@ _SEG = r'[^\s\\/:*?"<>|]+'
 # the top-level directory, and the user directory and the name in it.
 #
 # The lookbehind excludes a preceding LETTER rather than any word
-# character, because a word character includes CJK: "…无D:/AI/users…"
+# character, because a word character includes CJK: "…无<runtime>/users…"
 # is a path, and \b would not fire between a Chinese character and a
 # drive letter. A letter is what has to be excluded -- "https://" ends
 # in "s://", and matching that would rewrite every URL in the corpus.
@@ -296,7 +296,7 @@ def scrub_local_identifiers(
                   and not _is_generic_slot(str(n))}
 
     out = text
-    # A path can hide another path: "D:/AI/users或C:/Users" is one
+    # A path can hide another path: "<runtime>/users或C:/Users" is one
     # match, and the "C:/" inside it is only visible after the first
     # one is rewritten. Two passes catch that; a third catches the
     # third. The loop stops as soon as a pass changes nothing.
