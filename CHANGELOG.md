@@ -1,3 +1,93 @@
+## 1.17.97
+
+### Added
+- **Every fact now remembers the turn it came from.**
+  The `episodes` table shipped in v1.16.12 with a docstring promising
+  "Used by `/v1/write`'s record_episode hook" -- that hook was never
+  written, so the table stayed EMPTY on every live tier (0 rows in
+  admin, public and source) and no fact could be traced back to the
+  turn it was derived from. A fact was a rewritten summary, and the
+  summary was all that existed.
+
+  MGMem (arXiv 2611.33174) names this failure mode: generative
+  indexing is "provenance-erasing" because the reader sees synthesized
+  text, not the original. Its fix is to keep the raw episode as the
+  source of truth and let retrieval LOCATE it rather than replace it.
+  astor already had the storage, the write endpoint, the reverse lookup
+  and the link helper -- it was just never wired in.
+
+  `/v1/write` now records the caller's original text as an episode and
+  links it to the facts it produced:
+
+  | | |
+  |---|---|
+  | `raw_text` | the exact `body["text"]` the caller sent -- the turn, before extraction rewrote it |
+  | tier | the **fact's own tier** -- a personal fact routed to the private tier must not leave its raw turn in a shared store |
+  | tiers recorded | `private` + `source` by default; **not** `public` |
+  | skipped | `kind=system_event` audit rows (their text is metadata like `user_text_len=812`, not a turn) and rows tagged `audit` |
+  | cost | one INSERT, 0.8 ms measured on the live admin DB |
+  | on failure | never fails the write -- the episode is evidence, the fact is the product |
+
+  `public` is excluded by default because a fact promoted there was
+  vetted and its raw turn was not. The raw turn carries the detail the
+  summary dropped -- names, places, the sentence as it was actually
+  said -- and that detail must not cross into a shared store by
+  accident. `ASTOR_EPISODE_TIERS=public,private,source` opts in.
+
+- **`/v1/read` can return the source turn with each hit.**
+  Pass `include_episodes: true` and every result gains
+  `source_episode: {episode_id, raw_text}`. It is off by default
+  because attaching raw text to every hit inflates every response, and
+  `include_episodes` is part of the read cache key, so a cached plain
+  read is never served to a caller that asked for the evidence.
+  `GET /v1/episode/by_fact/<fact_id>` does the reverse lookup.
+
+- **`/v1/forget` removes the source turn with the fact.**
+  Forgetting a fact while keeping its episode means "delete this"
+  strips the summary from every index and leaves the original words
+  readable in the `episodes` table -- a tombstone that is not a
+  tombstone, holding exactly the content the user asked to be rid of.
+  Both paths delete: a tombstone keeps an audit snapshot of the
+  **fact** on purpose, but the raw turn is the content being
+  forgotten, and keeping it turns the snapshot into the back door the
+  snapshot was meant to close (the same reasoning that dropped the
+  hard-forget `old_state` snapshot in v1.17.64). The response reports
+  `episodes_removed`, so "it was deleted" can be verified rather than
+  assumed.
+
+### Fixed
+- **`POST /v1/reload` no longer leaves a stale server answering half the traffic.**
+  The reload respawns the server with `subprocess.Popen` and hard-exits
+  the old process (`os._exit`). On Windows both can end up `LISTENING`
+  on 7803, so requests land on a RANDOM one -- a request that reaches
+  the stale process runs its **old** code and returns 500.
+
+  While shipping the episode hook above, `/v1/write` failed 12 times
+  out of 12 against a server that answered `/v1/health` with `ok`: the
+  health probe was being served by the new process while the writes
+  were landing on the old one. The symptom looks like a bug in the
+  code you just shipped; it is not.
+
+  The fresh server now calls `_reclaim_port()` before binding: it
+  finds every PID `LISTENING` on the port, excludes itself, and kills
+  the rest. This works because astor runs as LocalSystem
+  (NSSM -> `memory_servers_watch` -> server), so it may kill anything
+  holding the port. One reload now converges from three listeners to
+  one, and the business endpoint goes 8/8.
+
+  **Deploy note:** after any astor code change, check
+  `netstat -ano | grep ":7803.*LISTENING"` shows exactly ONE pid AND
+  hit a business endpoint repeatedly. `health=ok` proves nothing -- a
+  stale process answers it perfectly well.
+
+### Changed
+- **`tests/eval_complete.py` grew a `--with-episodes` switch** and scores
+  keyword coverage against the source turn as well as the summary, so
+  the value of recording episodes becomes measurable instead of
+  assumed. No new metric family was needed: the suite already had
+  `answer_precision` / `evidence_hit_rate` / `complete_retrieval`,
+  which are stricter than the `hit@1` the paper leans on.
+
 ## 1.17.96
 
 ### Fixed
