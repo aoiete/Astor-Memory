@@ -242,6 +242,65 @@ def restart_server_via_nssm(timeout_s: int = HEALTH_TIMEOUT_S) -> bool:
     return False
 
 
+def _read_versions(root: Path) -> dict:
+    """Read the version from each declaration site under `root`."""
+    import re
+    versions = {}
+
+    init_py = root / 'astor_memory' / '__init__.py'
+    try:
+        m = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']',
+                      init_py.read_text(encoding='utf-8'))
+        if m:
+            versions['__init__.__version__'] = m.group(1)
+    except Exception:
+        pass
+
+    pyproject = root / 'pyproject.toml'
+    try:
+        txt = pyproject.read_text(encoding='utf-8')
+        proj = re.search(r'\[project\](.*?)(?=\n\[|\Z)', txt, re.S)
+        if proj:
+            m = re.search(r'^version\s*=\s*["\']([^"\']+)["\']',
+                          proj.group(1), re.M)
+            if m:
+                versions['[project] version'] = m.group(1)
+        tool = re.search(r'\[tool\.astor\](.*?)(?=\n\[|\Z)', txt, re.S)
+        if tool:
+            m = re.search(r'^version\s*=\s*["\']([^"\']+)["\']',
+                          tool.group(1), re.M)
+            if m:
+                versions['[tool.astor] version'] = m.group(1)
+    except Exception:
+        pass
+    return versions
+
+
+def _check_runtime_version(src: Path, runtime: Path) -> bool:
+    """The runtime tree must carry the SAME version as the source tree.
+
+    The server runs from the runtime tree, so a runtime that still names
+    the previous release reports the old version in /v1/health while the
+    source ships the new code. A partial sync (`--files`) that skipped
+    pyproject.toml left the runtime on 1.17.96 while the source was on
+    1.17.99 -- and the full test suite failed on it, because a test
+    that runs with the runtime tree on sys.path imported astor_memory
+    from one tree and read pyproject.toml from the other.
+
+    A version is a unit: pyproject.toml and astor_memory/__init__.py
+    move together, and the runtime must agree with both.
+    """
+    s = _read_versions(src)
+    r = _read_versions(runtime)
+    if not s or not r:
+        return True
+    if set(s.values()) != set(r.values()):
+        _log(f'ERROR: runtime version {r} does not match source {s}')
+        return False
+    _log(f'version check: runtime matches source ({sorted(set(s.values()))[0]})')
+    return True
+
+
 def _check_version_consistency(src: Path) -> bool:
     """The release version is declared in three places and read by three
     different callers:
@@ -255,37 +314,7 @@ def _check_version_consistency(src: Path) -> bool:
     all three agree before syncing; a mismatch is a release bug, not a
     reason to propagate it to the runtime tree.
     """
-    import re
-    versions = {}
-
-    init_py = src / 'astor_memory' / '__init__.py'
-    try:
-        m = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']',
-                      init_py.read_text(encoding='utf-8'))
-        if m:
-            versions['__init__.__version__'] = m.group(1)
-    except Exception:
-        pass
-
-    pyproject = src / 'pyproject.toml'
-    try:
-        txt = pyproject.read_text(encoding='utf-8')
-        # [project] section
-        proj = re.search(r'\[project\](.*?)(?=\n\[|\Z)', txt, re.S)
-        if proj:
-            m = re.search(r'^version\s*=\s*["\']([^"\']+)["\']',
-                          proj.group(1), re.M)
-            if m:
-                versions['[project] version'] = m.group(1)
-        # [tool.astor] section
-        tool = re.search(r'\[tool\.astor\](.*?)(?=\n\[|\Z)', txt, re.S)
-        if tool:
-            m = re.search(r'^version\s*=\s*["\']([^"\']+)["\']',
-                          tool.group(1), re.M)
-            if m:
-                versions['[tool.astor] version'] = m.group(1)
-    except Exception:
-        pass
+    versions = _read_versions(src)
 
     distinct = set(versions.values())
     if len(distinct) > 1:
@@ -452,6 +481,16 @@ def main() -> int:
         wanted = {_norm(f) for f in args.files}
         changed = [c for c in changed if _norm(c[0]) in wanted]
         missing = [m for m in missing if _norm(m) in wanted]
+        # A version is a unit. If the source's version differs from the
+        # runtime's, the declaration files must travel with it even if
+        # the operator did not name them -- otherwise the runtime keeps
+        # serving the old version string while running the new code.
+        if not _check_runtime_version(args.src, args.runtime):
+            for rel in (Path('pyproject.toml'), Path('astor_memory') / '__init__.py'):
+                rp = args.runtime / rel
+                if rp.exists() and _norm(rel) not in wanted:
+                    changed.append((rel, _md5(args.src / rel), _md5(rp)))
+                    _log(f'  pulling in {rel} (version declaration)')
         _log(f'after --files filter: {len(changed)} changed, {len(missing)} missing')
 
     if not changed and not missing:
@@ -472,6 +511,9 @@ def main() -> int:
     _log(f'copy result: {ok} ok, {fail} fail')
 
     if fail > 0:
+        return 1
+
+    if not _check_runtime_version(args.src, args.runtime):
         return 1
 
     if not args.no_restart:
