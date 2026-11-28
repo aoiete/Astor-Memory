@@ -50,7 +50,7 @@ def _safe_count(cu, sql: str, *args) -> int:
         return 0
 
 
-def _summarize_embedding_failures(cu) -> dict:
+def _summarize_embedding_failures(cu, astor_dir=None, user=None) -> dict:
     """Group embedding_failed records by error message + show timeline.
 
     Re-exported wrapper — actual logic lives in astor_memory.dashboard_data
@@ -118,7 +118,16 @@ def explain_event(event: str) -> str:
 def show_summary(user: str, astor_dir: str | None) -> int:
     con, db_path = _open_bus(user, astor_dir)
     cu = con.cursor()
-    emb = _summarize_embedding_failures(cu)
+    _base = Path(astor_dir) if astor_dir else Path(os.path.expanduser("~/.astor"))
+    emb = _summarize_embedding_failures(cu, _base, user)
+    _act = emb.get("active") or {}
+    _live = (_act.get("cascade_pending") or 0) + (_act.get("facts_missing_embedding") or 0)
+    print(f"Live breakage: {_live}  "
+          f"(replay queue {_act.get('cascade_pending')}, "
+          f"facts without a vector {_act.get('facts_missing_embedding')})  "
+          f"of {_act.get('live_facts')} live facts")
+    if _act.get("last_failure"):
+        print(f"Last failure: {_act['last_failure']}")
     warn = _summarize_warnings(cu)
     total = _safe_count(cu, "SELECT COUNT(*) FROM audit_log")
     con.close()
