@@ -109,8 +109,21 @@ def load_eval_set(path: Path) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def recall(query: str, tier: str, user: str, top_k: int) -> tuple[list[dict], float]:
+def recall(query: str, tier: str, user: str, top_k: int,
+           with_episodes: bool = False) -> tuple[list[dict], float]:
+    """Read from the live server.
+
+    `with_episodes` asks for the source turn behind each fact. The
+    episode is the RAW turn; the fact is a rewritten summary of it, so
+    a keyword the extractor dropped from the summary can still be
+    covered by the episode. That is the whole point of recording
+    episodes (MGMem's "provenance-erasing" problem, arXiv 2611.33174),
+    and it is measurable: with_episodes=True must raise
+    answer_precision / evidence_complete, never lower them.
+    """
     body = {"query": query, "tier": tier, "user": user, "top_k": top_k}
+    if with_episodes:
+        body["include_episodes"] = True
     last_err = None
     for attempt in range(3):
         try:
@@ -225,11 +238,22 @@ def _haystack(r: dict) -> str:
     parts = []
     for k in ("content", "text", "abstract", "overview", "level_text",
               "topic", "keywords", "context", "evidence_quote"):
+        # source_episode is handled separately below -- it is a dict, not
+        # a list of strings.
         v = r.get(k)
         if isinstance(v, str) and v:
             parts.append(v)
         elif isinstance(v, (list, tuple)):
             parts.extend(str(x) for x in v)
+    # The source episode is the RAW turn; the fact is a rewritten summary
+    # of it. A keyword the extractor dropped from the summary can still be
+    # covered by the turn the user actually said -- that is the whole point
+    # of recording episodes (MGMem's "provenance-erasing" problem,
+    # arXiv 2611.33174). Measuring coverage against the summary alone
+    # scores a fact as "missing" a keyword the user did say.
+    ep = r.get("source_episode")
+    if isinstance(ep, dict) and ep.get("raw_text"):
+        parts.append(str(ep["raw_text"]))
     return "\n".join(parts).lower()
 
 
@@ -250,7 +274,8 @@ def answer_precision(results: list[dict], expected_keywords: list[str]) -> float
     return round(on_topic / len(results), 4)
 
 
-def run(eval_set: list[dict], top_k_default: int = 10) -> dict:
+def run(eval_set: list[dict], top_k_default: int = 10,
+        with_episodes: bool = False) -> dict:
     detail = []
     latencies = []
     for q in eval_set:
@@ -258,7 +283,8 @@ def run(eval_set: list[dict], top_k_default: int = 10) -> dict:
         user = q.get("user", "admin")
         top_k = q.get("top_k", top_k_default)
         try:
-            results, lat_ms = recall(q["query"], tier, user, top_k)
+            results, lat_ms = recall(q["query"], tier, user, top_k,
+                                     with_episodes=with_episodes)
         except Exception as e:
             detail.append({"qid": q["qid"], "error": str(e)[:160]})
             continue
@@ -385,6 +411,10 @@ def main() -> int:
     ap.add_argument("--set", default=str(EVAL_SET))
     ap.add_argument("--out", default=str(METRICS_DIR / "eval_complete_latest.json"))
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--with-episodes", action="store_true",
+                    help="ask the server for the source turn behind each hit, "
+                         "so keyword coverage is scored against the turn the "
+                         "user actually said, not only the rewritten summary")
     args = ap.parse_args()
 
     set_path = Path(args.set)
@@ -396,7 +426,9 @@ def main() -> int:
     print(f"Loaded {len(eval_set)} queries from {set_path}")
     print(f"Server: {SERVER}\n")
 
-    result = run(eval_set)
+    result = run(eval_set, with_episodes=args.with_episodes)
+    result["with_episodes"] = bool(args.with_episodes)
+    result["with_episodes"] = bool(args.with_episodes)
     s = result["summary"]
 
     print("=== COMPLETE RETRIEVAL RATE ===")
