@@ -56,6 +56,34 @@
   assumed.
 
 ### Fixed
+- **The embedding stack was being called with the wrong library's API.**
+  Two call sites in `astor_memory/server.py` used `.encode([...])` on the
+  embedding model. That is sentence-transformers' `SentenceTransformer`
+  API; fastembed's `TextEmbedding` has no `.encode()` at all -- it has
+  `.embed()`, which yields a generator of vectors.
+
+  Neither site was a cosmetic typo:
+
+  - The warmup probe ran `m.encode([...])` in a child process. It
+    raised `AttributeError`, the child exited non-zero, and the server
+    printed `Warmup skipped: AttributeError: 'TextEmbedding' object has
+    no attribute 'encode'` -- **325 times in the production log**. The
+    startup line reported a broken model when the model was fine.
+  - The query-rewrite second pass ran `_model.encode([...])[0]` inside a
+    bare `except Exception: pass`. It raised `AttributeError` into that
+    handler, so the vector-augmented search after a query rewrite
+    **never ran**. The rewrite was computed and then never searched.
+
+  Both now call `list(model.embed([...]))[0]`. The warmup probe needed
+  one more change: it printed `getattr(v,'shape',(0,0))[1]`, which
+  assumed a 2-D `(batch, dim)` array -- sentence-transformers' shape.
+  fastembed yields 1-D vectors, so `list(...)[0].shape` is `(1024,)`
+  and `[1]` would `IndexError`. The probe now reads `shape[0]`.
+
+  This was astor's own bug, not an upstream one -- fastembed's API is
+  correct and has always been `.embed()`.
+
+### Fixed
 - **`POST /v1/reload` no longer leaves a stale server answering half the traffic.**
   The reload respawns the server with `subprocess.Popen` and hard-exits
   the old process (`os._exit`). On Windows both can end up `LISTENING`
