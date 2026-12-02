@@ -84,6 +84,40 @@ def _embedding_stack_available() -> tuple[bool, str]:
 _EMBEDDING_UNAVAILABLE_REASON: str | None = None
 
 
+def _purge_inherited_hermes_paths() -> list[str]:
+    """Drop Hermes' inherited site-packages from sys.path.
+
+    A process the agent starts inherits Hermes' PYTHONPATH, which points
+    at a transient Hermes install. Its Pillow is broken (it has no
+    _imaging), and its site-packages may not carry fastembed at all, so
+    the embedding import fails for the WRONG reason -- the error names
+    PIL, not a missing embedding stack -- and every fact written from
+    that process lands without a vector. The recorded failures said
+    exactly that: "cannot import name '_imaging' from 'PIL' (...
+    hermes/installs/.../site-packages/PIL/__init__.py)".
+
+    Removing those entries lets the interpreter use its OWN site-packages,
+    where fastembed actually lives. Only entries under a Hermes install's
+    site-packages are dropped -- hermes-agent's own code stays reachable.
+    """
+    import sys
+    removed = []
+    keep = []
+    for entry in list(sys.path):
+        norm = str(entry).replace("\\", "/").lower()
+        if "/hermes/installs/" in norm and norm.rstrip("/").endswith("site-packages"):
+            removed.append(entry)
+        else:
+            keep.append(entry)
+    if removed:
+        sys.path[:] = keep
+        # A half-imported Pillow may already be cached.
+        for mod in [m for m in list(sys.modules)
+                    if m == "PIL" or m.startswith("PIL.")]:
+            sys.modules.pop(mod, None)
+    return removed
+
+
 def _make_model(model_name: str):
     """Load a fastembed model, or raise a clear, catchable error.
 
@@ -105,12 +139,22 @@ def _make_model(model_name: str):
     try:
         from fastembed import TextEmbedding
     except Exception as e:
-        _EMBEDDING_UNAVAILABLE_REASON = str(e)
-        raise RuntimeError(
-            f"Embedding stack unavailable: fastembed/onnxruntime import failed ({e}). "
-            "astor runs without it; semantic recall is disabled. "
-            "Fix: pip install --force-reinstall --no-cache-dir onnxruntime"
-        ) from e
+        # The import can fail because of an INHERITED path rather than a
+        # missing package. Drop Hermes' site-packages and try again with
+        # this interpreter's own packages before declaring the stack gone.
+        if _purge_inherited_hermes_paths():
+            try:
+                from fastembed import TextEmbedding
+                e = None
+            except Exception as retry_exc:
+                e = retry_exc
+        if e is not None:
+            _EMBEDDING_UNAVAILABLE_REASON = str(e)
+            raise RuntimeError(
+                f"Embedding stack unavailable: fastembed/onnxruntime import failed ({e}). "
+                "astor runs without it; semantic recall is disabled. "
+                "Fix: pip install --force-reinstall --no-cache-dir onnxruntime"
+            ) from e
     _EMBEDDING_UNAVAILABLE_REASON = None
     return TextEmbedding(model_name=model_name)
 
