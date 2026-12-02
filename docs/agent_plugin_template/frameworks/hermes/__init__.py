@@ -514,6 +514,80 @@ class AstorMemoryProvider(MemoryProvider):
                     "properties": {},
                 },
             },
+            {
+                "name": "astor_precedent",
+                "description": (
+                    "Look up prior art for a failed or unfamiliar operation. "
+                    "Searches astor's outcome zones only: what worked "
+                    "(success_pattern), what did not (failure_pattern), and "
+                    "what was learned the hard way (lesson/postmortem/"
+                    "procedure). USE THIS WHEN a command or tool call just "
+                    "failed, or when you are about to do something you have "
+                    "never done on this machine -- it may already be solved. "
+                    "Pass what you were trying to do as 'operation'; the "
+                    "error text is optional and weaker. An empty result "
+                    "means nothing is known yet, which is worth knowing."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "operation": {
+                            "type": "string",
+                            "description": "What you were trying to do, "
+                                           "concretely: the command, the URL, "
+                                           "the target, the goal.",
+                        },
+                        "error": {
+                            "type": "string",
+                            "description": "The failure text, if any.",
+                        },
+                        "tool": {
+                            "type": "string",
+                            "description": "The tool that failed "
+                                           "(terminal, browser, ...).",
+                        },
+                        "limit": {"type": "integer", "default": 5},
+                        "min_similarity": {"type": "number", "default": 0.87},
+                    },
+                    "required": ["operation"],
+                },
+            },
+            {
+                "name": "astor_demote",
+                "description": (
+                    "Retire a memory the user just rejected. Use this when "
+                    "the user says the answer was wrong, still not working, "
+                    "or corrects a rule the answer relied on -- and the "
+                    "answer came from a recalled fact. The fact stays "
+                    "recallable and is marked [INACTIVE], it stops being "
+                    "renewed, and it ages out on its own. Use astor_forget "
+                    "only when the fact should be gone entirely."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "fact_ids": {
+                            "type": "array",
+                            "items": {"type": "integer"},
+                            "description": (
+                                "The ids of the facts that fed the answer "
+                                "the user rejected."
+                            ),
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": (
+                                "What the user said, in their words. "
+                                "Recorded as the audit reason and shown next "
+                                "to the fact on recall, so a later agent can "
+                                "see what was already rejected."
+                            ),
+                        },
+                    },
+                    "required": ["fact_ids"],
+                },
+            },
+
         ]
 
     def handle_tool_call(
@@ -611,6 +685,74 @@ class AstorMemoryProvider(MemoryProvider):
                     f"{self._server_url}/v1/forget", body, timeout_s=5.0,
                 )
                 return json.dumps(data, ensure_ascii=False, indent=2)
+            elif tool_name == "astor_precedent":
+                body = {
+                    "operation": args.get("operation", ""),
+                    "error": args.get("error", ""),
+                    "tool": args.get("tool", ""),
+                    "limit": int(args.get("limit", 5)),
+                    "user_id": self._user_id,
+                }
+                try:
+                    body["min_similarity"] = float(args.get("min_similarity", 0.87))
+                except (TypeError, ValueError):
+                    body["min_similarity"] = 0.87
+                data = _http_post_json(
+                    f"{self._server_url}/v1/precedent", body, timeout_s=5.0
+                )
+                return json.dumps(data, ensure_ascii=False, indent=2)
+            elif tool_name == "astor_demote":
+                # Retire a memory the user just rejected.
+                #
+                # The feedback hook covers the case where the user sends a
+                # short verdict ("还是不行"). It cannot cover the case
+                # where the rejection arrives as a long technical report
+                # -- and for this operator that is the normal shape of
+                # dissatisfaction. The agent is already in the
+                # conversation and can make the judgement, so the
+                # judgement is made here rather than by widening the
+                # hook's pattern (a wide pattern matches questions and
+                # quoted titles, and a false demotion is worse than a
+                # missed one).
+                ids = args.get("fact_ids") or []
+                if isinstance(ids, (int, str)):
+                    ids = [ids]
+                ids = [int(i) for i in ids]
+                if not ids:
+                    return json.dumps(
+                        {"error": "fact_ids required"}
+                    )
+                reason = str(args.get("reason", ""))
+                reactivate = bool(args.get("reactivate", False))
+                status = "active" if reactivate else "inactive"
+                results = []
+                for fid in ids:
+                    # One bad id must not lose the rest of the batch: the
+                    # server answers a missing fact with 404 and a JSON
+                    # body, and urllib raises before that body is read.
+                    try:
+                        data = _http_post_json(
+                            f"{self._server_url}/v1/fact/{fid}/set_status",
+                            {"status": status, "reason": reason},
+                            timeout_s=5.0,
+                        )
+                    except urllib.error.HTTPError as exc:
+                        try:
+                            detail = exc.read().decode("utf-8", "replace")[:300]
+                        except Exception:
+                            detail = ""
+                        data = {"error": f"http_{exc.code}", "detail": detail}
+                    except Exception as exc:
+                        data = {"error": f"{type(exc).__name__}: {exc}"}
+                    results.append({"fact_id": fid, "result": data})
+                ok = [r for r in results
+                      if isinstance(r["result"], dict) and r["result"].get("ok")]
+                return json.dumps({
+                    "requested": len(ids),
+                    "changed": len(ok),
+                    "status": status,
+                    "results": results,
+                }, ensure_ascii=False, indent=2)
             elif tool_name == "astor_status":  # v1.13.2 (2026-09-04): added astor_status handler; 2026-10-03: switched to /v1/dashboard so the response carries public_lex_docs + per-tier canonical counts
                 # _astor_status_getfix_20261027: /v1/dashboard is a GET-only
                 # route on the astor server (server.py @app.route('/v1/dashboard',
