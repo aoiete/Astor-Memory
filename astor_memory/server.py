@@ -1934,7 +1934,6 @@ def create_app(astor_dir: str | None = None) -> Flask:
 
 
     @app.before_request
-    @app.before_request
     def _astor_bind_request_acl() -> None:
         # Reset per-request bus/nest tracking lists.
         _request_buses.clear()
