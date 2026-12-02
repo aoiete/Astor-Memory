@@ -1086,49 +1086,6 @@ def _temporal_score(
     return best
 
 
-def _anchor_proximity(fact_date_iso: str, anchor_iso: str) -> float | None:
-    """v1.10.9 (2026-08-27): proximity score in [-1, +1] based on how close
-    the fact's event_date is to the conversation's query_timestamp anchor.
-
-    Used by the temporal proximity path (separate from query_date_refs). Most
-    LoCoMo temporal queries have no explicit date literal in the query — they
-    say "yesterday / last week / 3 years ago" — so this is the primary driver
-    of temporal accuracy.
-
-    Scoring:
-      |fact_date - anchor| <= 7d  -> +1.0
-      |fact_date - anchor| <= 30d -> +0.7
-      |fact_date - anchor| <= 90d -> +0.4
-      |fact_date - anchor| <= 365d -> +0.2
-      otherwise             -> -0.3
-    Returns None when dates cannot be parsed.
-    """
-    import re as _re_ap
-    from datetime import date as _date
-
-    m1 = _re_ap.match(r'^(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?', fact_date_iso)
-    m2 = _re_ap.match(r'^(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?', anchor_iso)
-    if not m1 or not m2:
-        return None
-    try:
-        fy = int(m1.group(1)); fmo = int(m1.group(2)) if m1.group(2) else 1
-        fd = int(m1.group(3)) if m1.group(3) else 1
-        ay = int(m2.group(1)); amo = int(m2.group(2)) if m2.group(2) else 1
-        ad = int(m2.group(3)) if m2.group(3) else 1
-        f_dt = _date(fy, fmo, fd); a_dt = _date(ay, amo, ad)
-    except Exception:
-        return None
-    delta_days = abs((f_dt - a_dt).days)
-    if delta_days <= 7: return 1.0
-    if delta_days <= 30: return 0.7
-    if delta_days <= 90: return 0.4
-    if delta_days <= 365: return 0.2
-    # Beyond 1 year: 0 (neutral). We do NOT penalize — the answer may be a
-    # graduation from 2 years ago, and a small negative boost would
-    # evict it from top_k. Caller filters prox<=0.
-    return 0.0
-
-
 def astor_reset_lex() -> None:
     """Reset the singleton (for testing).
 
