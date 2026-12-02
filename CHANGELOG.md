@@ -1,6 +1,36 @@
 ## 1.17.99
 
 ### Fixed
+- **An inherited Hermes path could disable the embedding stack.**
+  Two facts written on 2026-11-29 and 2026-11-30 never got a vector.
+  The audit rows said:
+  ```
+  Embedding stack unavailable: fastembed/onnxruntime import failed
+  (cannot import name '_imaging' from 'PIL' (.../hermes/installs/...
+  site-packages/PIL/__init__.py))
+  ```
+  The import was failing for the WRONG reason. A process the agent
+  starts inherits Hermes' PYTHONPATH, which puts a transient Hermes
+  install's site-packages on `sys.path`. That install's Pillow is broken
+  (it has no `_imaging`), and its site-packages may not carry fastembed
+  at all -- so the interpreter picked up a broken PIL and a missing
+  embedding stack from someone else's environment, and the error named
+  PIL rather than the thing that was actually wrong.
+  The import now retries once with those entries removed from
+  `sys.path`, which lets the interpreter use its own site-packages,
+  where fastembed actually lives. Only paths under a Hermes INSTALL's
+  site-packages are dropped -- hermes-agent's own tree stays reachable
+  -- and a half-imported PIL is evicted from `sys.modules` so the retry
+  is clean.
+- **A duplicated request hook ran the ACL binding twice.**
+  `_astor_bind_request_acl` carried two identical `@app.before_request`
+  decorators. The binding is idempotent, so nothing was broken -- but
+  the whole binding ran twice per request, and a second hook added
+  later would have been masked by the duplicate.
+- **Dead code removed.** `_anchor_proximity` in the lexical index had
+  no caller: its proximity boost was removed in v1.10.9 v5, but the
+  docstring still claimed it drove temporal accuracy.
+
 ### Changed
 - **The embedding health number is now the LIVE one.**
   `diagnose`'s `embedding_failed.total` counts every failure ever
