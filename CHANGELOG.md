@@ -1,3 +1,21 @@
+## 1.17.100
+
+### Fixed
+- **Silent `except: pass` in merge dedup left lexical orphans behind.**
+  `_apply_merge_plan` (nest/merge.py) tombstones the losing bus row, then
+  clears its nest embeddings and lex postings in two `try/except Exception:
+  pass` blocks. When the lex delete failed it was swallowed with no log,
+  so `postings` rows for a `fact_id` whose `documents` row was already gone
+  accumulated invisibly — FK violations `postings -> documents` grew from
+  nothing to 90 rows across 6 fact ids (18640-18645, created 2026-11-28)
+  and stayed. Now each of the three non-fatal cleanup steps (embeddings,
+  lex, audit_log) logs `[merge:<stage>] <tier>/<user> loser=<id> failed
+  (non-fatal): <exc!r}` to stderr on failure, following the existing nest/
+  pattern (lex_rebuild prints to `sys.stderr`, never fatal). The `df`
+  (document frequency) column is left untouched: `remove_fact_hard`
+  already decremented `df` when the document was removed, so the orphan
+  postings rows never contributed to it and need no `df` repair.
+
 ## 1.17.99
 
 ### Fixed
