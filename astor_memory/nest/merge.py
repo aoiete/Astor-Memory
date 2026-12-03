@@ -34,6 +34,26 @@ from __future__ import annotations
 import json
 import numpy as np
 
+# Best-effort stderr warning for the non-fatal cleanup steps in
+# _apply_merge_plan. nest/ modules don't run a logger (lex_rebuild sets
+# the pattern: print to sys.stderr, never fatal). The old `except: pass`
+# below stayed silent for months and lexical orphans accumulated unnoticed
+# (facts 18640-18645, 2026-11-28): a merge tombstoned the bus row but the
+# lex postings were left behind, so the index served terms for a document
+# that no longer existed.
+import sys as _sys
+
+
+def _warn_merge(stage: str, exc: BaseException, loser_id: int, tier: str, user_id: str) -> None:
+    _se = _sys.stderr
+    if _se is None:  # detached child (close_fds=True) has no stderr
+        return
+    try:
+        _se.write(f"[merge:{stage}] {tier}/{user_id} loser={loser_id} failed (non-fatal): {exc!r}\n")
+        _se.flush()
+    except Exception:
+        pass
+
 
 # ----- Tunables -----
 DEFAULT_COSINE_THRESHOLD = 0.92    # very close, v1 strict
@@ -402,14 +422,14 @@ def apply_merges(merges: list[dict], actor: str = "merge_v2") -> dict:
                     (loser_id,),
                 )
                 nest.conn.commit()
-            except Exception:
-                pass
+            except Exception as exc:
+                _warn_merge('embeddings', exc, loser_id, tier, user_id)
             # 5. remove loser from lex
             try:
                 lex = astor_lex(tier=tier, user_id=bus_user)
                 lex.remove_fact_hard(loser_id)
-            except Exception:
-                pass
+            except Exception as exc:
+                _warn_merge('lex', exc, loser_id, tier, user_id)
             # 6. audit
             try:
                 bus.conn.execute(
@@ -431,8 +451,8 @@ def apply_merges(merges: list[dict], actor: str = "merge_v2") -> dict:
                      'warning'),
                 )
                 bus.conn.commit()
-            except Exception:
-                pass
+            except Exception as exc:
+                _warn_merge('audit_log', exc, loser_id, tier, user_id)
             applied.append({
                 "winner_id": winner_id,
                 "loser_id": loser_id,
