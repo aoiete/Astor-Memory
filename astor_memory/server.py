@@ -2167,11 +2167,14 @@ def create_app(astor_dir: str | None = None) -> Flask:
         # broken" rather than "an asset was refused".
         if _path in ('/style.css', '/app.js'):
             return None
-        # Health and the stats endpoints are not data -- a health probe
-        # returns no facts. Returning None from a before_request hook
-        # does not stop the other hooks, so the ACL binding still runs.
+        # Health and the coarse stats endpoints are not data -- a health
+        # probe returns no facts. /v1/viewer/stats is deliberately NOT
+        # exempt: it lists every user's DB with absolute paths and sizes,
+        # which is the host's file layout, not a health signal (v1.17.101).
+        # Returning None from a before_request hook does not stop the
+        # other hooks, so the ACL binding still runs.
         if _path in ('/health', '/v1/health', '/v1/lex/stats', '/v1/snapshot/stats',
-                     '/v1/cascade/stats', '/v1/viewer/stats', '/v1/audit/health'):
+                     '/v1/cascade/stats', '/v1/audit/health'):
             return None
         if _path in ('/v1/auth/passcode', '/v1/auth/session', '/v1/auth/logout'):
             return None

@@ -1,3 +1,12 @@
+## 1.17.101
+
+### Security
+- **/v1/viewer/stats now requires the dashboard passcode remotely.** It was
+  on the passcode-exempt list, so an unauthenticated caller through the
+  public tunnel got every user's DB with absolute paths and byte sizes
+  (host file layout + user enumeration). Loopback is still trusted; the
+  dashboard session token still works.
+
 ## 1.17.100
 
 ### Fixed
