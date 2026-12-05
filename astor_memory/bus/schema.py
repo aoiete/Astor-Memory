@@ -343,6 +343,7 @@ def astor_init_schema(conn: sqlite3.Connection) -> None:
     _astor_upgrade_v16_to_v17(conn)
     _astor_upgrade_v17_to_v18(conn)
     _astor_upgrade_v18_to_v19(conn)
+    _astor_ensure_distinct_queries_hit(conn)
     # Index that depends on the publishable column must be created AFTER the column exists.
     # The executescript above emits CREATE INDEX inside the same script as the table,
     # which works for fresh DBs but errors on v1 databases because the column doesn't exist yet.
@@ -1010,6 +1011,30 @@ def _astor_upgrade_v17_to_v18(conn: sqlite3.Connection) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_canonical_status "
             "ON memory_canonical(status, tombstoned) WHERE tombstoned = 0"
+        )
+    except Exception:
+        pass
+
+
+def _astor_ensure_distinct_queries_hit(conn: sqlite3.Connection) -> None:
+    """v1.17.103: the column exists only in CREATE TABLE, so every DB created
+    before v1.16.71 never got it. /v1/read bumps it on every recall and the
+    failure is swallowed by the surrounding except, which leaves those users'
+    decay sweep and access tracking permanently frozen -- silently, with no
+    audit row. Idempotent ALTER, same shape as the status migration below.
+    """
+    try:
+        cols = {row[1] for row in conn.execute(
+            "PRAGMA table_info(memory_canonical)"
+        ).fetchall()}
+    except Exception:
+        return
+    if "distinct_queries_hit" in cols:
+        return
+    try:
+        conn.execute(
+            "ALTER TABLE memory_canonical ADD COLUMN "
+            "distinct_queries_hit INTEGER NOT NULL DEFAULT 0"
         )
     except Exception:
         pass

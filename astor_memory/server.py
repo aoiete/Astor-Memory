@@ -1361,6 +1361,29 @@ def _retired_reason(inactive_ids, fid):
         return ''
 
 
+def _consult_retired_reason(bus, fid):
+    """The retirement reason for one fact, read straight from its metadata.
+
+    /v1/read loads a {fact_id: reason} map once and passes it around; the
+    consult queries fetch a handful of rows, so they read the reason per
+    fact instead of loading the whole map. Best effort: a missing column or
+    malformed metadata yields no reason, and the label still says INACTIVE.
+    """
+    try:
+        _r = bus.conn.execute(
+            "SELECT metadata FROM memory_canonical WHERE id = ?", (int(fid),)
+        ).fetchone()
+        if not _r or not _r[0]:
+            return ''
+        _m = json.loads(_r[0]) if isinstance(_r[0], str) else _r[0]
+        if not isinstance(_m, dict):
+            return ''
+        return str(_m.get('status_reason') or _m.get('inactive_reason')
+                   or _m.get('reason') or '')
+    except Exception:
+        return ''
+
+
 def _retired_label(content, reason=''):
     """The one label a retired fact wears, wherever its row was built.
 
@@ -9501,7 +9524,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
                     try:
                         _b = astor_bus(tier=_t, user_id=_u)
                         _rows = _b.conn.execute(
-                            f"SELECT id, content, kind, importance FROM memory_canonical "
+                            f"SELECT id, content, kind, importance, status FROM memory_canonical "
                             f"WHERE tombstoned=0 AND kind IN ('success_pattern','failure_pattern') "
                             f"AND ({_like_clauses}) ORDER BY importance DESC, created_at DESC LIMIT 4",
                             tuple(_like_params)
@@ -9510,10 +9533,19 @@ def create_app(astor_dir: str | None = None) -> Flask:
                             if _row[0] in _pat_seen:
                                 continue
                             _pat_seen.add(_row[0])
-                            # SQL row order: id, content, kind, importance
+                            # SQL row order: id, content, kind, importance, status
+                            # v1.17.103: /v1/consult builds its own rows, so it
+                            # never went through _mark_retired_rows. A retired
+                            # fact came back unlabeled on exactly the endpoint
+                            # an agent calls when something already failed.
+                            _retired = (_row[4] or 'active') != 'active'
                             patterns.append({
                                 'fact_id': _row[0], 'kind': _row[2],
-                                'content': (_row[1] or '')[:500], 'importance': _row[3],
+                                'content': _retired_label((_row[1] or '')[:500],
+                                                          _consult_retired_reason(_b, _row[0]))
+                                if _retired else (_row[1] or '')[:500],
+                                'importance': _row[3],
+                                'status': 'inactive' if _retired else 'active',
                                 'meta_source': 'auto-meta-recall-patterns-consult',
                                 'meta_tier': _t,
                             })
@@ -9525,7 +9557,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
                     try:
                         _b = astor_bus(tier=_t, user_id=_u)
                         _rows = _b.conn.execute(
-                            f"SELECT id, content, kind, importance FROM memory_canonical "
+                            f"SELECT id, content, kind, importance, status FROM memory_canonical "
                             f"WHERE tombstoned=0 AND kind='lesson' "
                             f"AND ({_like_clauses}) ORDER BY importance DESC, created_at DESC LIMIT 2",
                             tuple(_like_params)
@@ -9534,9 +9566,14 @@ def create_app(astor_dir: str | None = None) -> Flask:
                             if _row[0] in _seen:
                                 continue
                             _seen.add(_row[0])
+                            _retired_l = (_row[4] or 'active') != 'active'
                             lessons.append({
                                 'fact_id': _row[0], 'kind': _row[2],
-                                'content': (_row[1] or '')[:500], 'importance': _row[3],
+                                'content': _retired_label((_row[1] or '')[:500],
+                                                          _consult_retired_reason(_b, _row[0]))
+                                if _retired_l else (_row[1] or '')[:500],
+                                'importance': _row[3],
+                                'status': 'inactive' if _retired_l else 'active',
                                 'meta_source': 'auto-meta-recall-lessons-consult',
                                 'meta_tier': _t,
                             })
@@ -12009,8 +12046,33 @@ def create_app(astor_dir: str | None = None) -> Flask:
     # External agents (muse, slack, custom bots) need a way to register
     # themselves without manual DB edits. These endpoints let the agent
     # platform's admin (or astor's first_admin) wire bindings via HTTP.
+    # v1.17.103: these three endpoints write the table the request path
+    # resolves identity from, so an unauthenticated caller on the box could
+    # register itself as admin and then read every private bucket. Privilege
+    # changes stay on the CLI (`am bot promote`), which is where the operator
+    # already approves them.
+    #
+    # An external agent platform bootstrapping itself (docs/MUSE_INTEGRATION.md)
+    # has no admin identity yet, so ASTOR_BINDING_SELF_REGISTER=1 opens the
+    # registration endpoints for that one-time flow. The role/plan restriction
+    # below still applies: self-registration can never grant a privilege.
+    def _binding_write_denied():
+        # The caller must say who it is with `user`, and that identity must be
+        # an admin. `user_id` is the registration TARGET, so accepting it as
+        # the identity would let a caller name an admin as its own target and
+        # be bound as one.
+        if os.environ.get('ASTOR_BINDING_SELF_REGISTER') == '1':
+            return False
+        _b = request.get_json(force=True) or {}
+        if not _b.get('user'):
+            return True
+        from ._internal.acl import astor_current_acl as _ca
+        return _ca().role != 'admin'
+
     @app.route('/v1/binding/platform', methods=['POST'])
     def binding_register_platform():
+        if _binding_write_denied():
+            return jsonify({'error': 'permission_denied'}), 403
         body = request.get_json(force=True) or {}
         platform_id = body.get('platform_id')  # e.g. "muse" or "muse:bot_alpha"
         account_token = body.get('account_token') or ''
@@ -12044,10 +12106,22 @@ def create_app(astor_dir: str | None = None) -> Flask:
 
     @app.route('/v1/binding/user', methods=['POST'])
     def binding_register_user():
+        if _binding_write_denied():
+            return jsonify({'error': 'permission_denied'}), 403
         body = request.get_json(force=True) or {}
         user_id = body.get('user_id')
         if not user_id:
             return jsonify({'error': 'user_id required'}), 400
+        # role and plan are privileges, not registration data: a caller must
+        # not be able to assign them to itself or to anyone else. An existing
+        # row keeps whatever the operator set via the CLI.
+        _role = body.get('role') or 'user'
+        _plan = body.get('subscription_plan') or 'free'
+        if _role != 'user' or _plan != 'free':
+            return jsonify({
+                'error': 'privilege_not_assignable',
+                'detail': 'role/plan are set with `am bot promote`, not over HTTP',
+            }), 403
         try:
             import sqlite3 as _sqlite3
             _db = _astor_bot_binding_connect()
@@ -12065,8 +12139,8 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 body.get('short_alias') or user_id,
                 body.get('display_name'),
                 body.get('real_name'),
-                body.get('role') or 'user',
-                body.get('subscription_plan') or 'free',
+                _role,
+                _plan,
                 body.get('timezone') or 'UTC',
                 int(body.get('tz_offset_hours') or 0),
                 body.get('default_tier') or 'public',
@@ -12078,14 +12152,16 @@ def create_app(astor_dir: str | None = None) -> Flask:
             return jsonify({
                 'ok': True,
                 'user_id': user_id,
-                'role': body.get('role') or 'user',
-                'plan': body.get('subscription_plan') or 'free',
+                'role': _role,
+                'plan': _plan,
             }), 201
         except Exception as e:
             return jsonify({'ok': False, 'error': f'{type(e).__name__}: {e}'}), 500
 
     @app.route('/v1/binding/bind', methods=['POST'])
     def binding_bind():
+        if _binding_write_denied():
+            return jsonify({'error': 'permission_denied'}), 403
         body = request.get_json(force=True) or {}
         platform_id = body.get('platform_id')
         chat_id = body.get('chat_id')
