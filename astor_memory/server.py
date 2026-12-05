@@ -2167,14 +2167,16 @@ def create_app(astor_dir: str | None = None) -> Flask:
         # broken" rather than "an asset was refused".
         if _path in ('/style.css', '/app.js'):
             return None
-        # Health and the coarse stats endpoints are not data -- a health
-        # probe returns no facts. /v1/viewer/stats is deliberately NOT
-        # exempt: it lists every user's DB with absolute paths and sizes,
-        # which is the host's file layout, not a health signal (v1.17.101).
+        # Only a bare liveness probe stays passcode-exempt. Everything that
+        # names a user, a path, an actor or a count is host layout, not a
+        # health signal, and must be authenticated remotely (v1.17.102):
+        #   /v1/lex/stats      -> every username + per-user document counts
+        #   /v1/snapshot/stats -> audit actors + target fact ids + timestamps
+        #   /v1/audit/health   -> absolute DB paths + internal counters
+        #   /v1/cascade/stats  -> internal job counters
         # Returning None from a before_request hook does not stop the
         # other hooks, so the ACL binding still runs.
-        if _path in ('/health', '/v1/health', '/v1/lex/stats', '/v1/snapshot/stats',
-                     '/v1/cascade/stats', '/v1/audit/health'):
+        if _path in ('/health', '/v1/health'):
             return None
         if _path in ('/v1/auth/passcode', '/v1/auth/session', '/v1/auth/logout'):
             return None
@@ -2317,6 +2319,17 @@ def create_app(astor_dir: str | None = None) -> Flask:
             # index back, and a failing health check invites exactly
             # that.
             result['degraded'] = ['lex']
+        # An unauthenticated caller gets a liveness answer and nothing else.
+        # Counts and flags are the deployment's shape, not its health
+        # (v1.17.102). Reuses the same authorization check the passcode
+        # gate uses, so "who is remote" has exactly one definition.
+        from ._internal import dashboard_auth as _dauth
+        _allowed, _ = _dauth.request_is_authorized(
+            request.headers, request.remote_addr or '', request.method,
+            request.path, host=request.host or '')
+        if not _allowed:
+            return jsonify({'status': result.get('status', 'ok'),
+                            'version': result.get('version')})
         return jsonify(result)
 
     # v1.16.30 (2026-10-01): Personal-to-Commons Distillation.
