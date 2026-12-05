@@ -62,6 +62,12 @@ class TestMigrationV1525(unittest.TestCase):
         audit_dir.mkdir(parents=True, exist_ok=True)
         self.audit_path = str(audit_dir / "astor_audit.db")
         os.environ["ASTOR_DIR"] = str(self.tmpdir)
+        # The audit connection is a module-level singleton that resolves its
+        # path once. A test that ran earlier in this process left it open on
+        # another ASTOR_DIR, so this class would read that database instead of
+        # the one it just created.
+        from astor_memory._internal.audit_logger import _reset_audit_conn
+        _reset_audit_conn()
 
     def tearDown(self):
         from astor_memory._internal.audit_logger import _reset_audit_conn
