@@ -7,6 +7,24 @@
   (host file layout + user enumeration). Loopback is still trusted; the
   dashboard session token still works.
 
+## v1.17.102 — 2026-12-05
+
+### Security: public tunnel no longer leaks host layout
+
+The passcode-exempt list held four stats endpoints that are not health
+probes. An unauthenticated caller through the public tunnel could read:
+
+- `/v1/lex/stats` — every username plus per-user document/term counts
+  (user enumeration + activity profile)
+- `/v1/snapshot/stats` — audit actors, target fact ids, timestamps
+- `/v1/audit/health` — absolute DB paths plus internal counters
+- `/v1/cascade/stats` — internal job counters
+
+Only `/health` and `/v1/health` stay exempt now. `/v1/health` additionally
+returns status + version only when the request is not authorized: exact
+fact/event/embedding counts and the internal feature-flag surface describe
+the deployment's shape, not its liveness.
+
 ## 1.17.100
 
 ### Fixed
