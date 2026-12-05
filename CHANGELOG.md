@@ -1,3 +1,48 @@
+## 1.17.103
+
+### Security
+- **`/v1/binding/user` no longer assigns privileges.** It wrote `body.role`
+  and `body.subscription_plan` straight into `user_meta` with no authz check,
+  so any loopback caller registered itself as admin (verified live: HTTP 201).
+  `/v1/binding/bind` likewise re-pointed any `chat_id` at any user with
+  `role_inherit=admin` — the table the request path resolves identity from.
+  All three binding endpoints now require an admin identity declared in
+  `user`, and role/plan are refused outright: privilege stays on
+  `am bot promote`. `user_id` is the registration target, so it is not
+  accepted as the caller's identity. `ASTOR_BINDING_SELF_REGISTER=1` keeps
+  the external-agent bootstrap in docs/MUSE_INTEGRATION.md working, and the
+  role/plan refusal still applies on that path.
+
+### Fixed
+- **`/v1/consult` labelled retired facts.** It built its own rows and never
+  went through `_mark_retired_rows`, so a retired fact came back with no
+  `⚠[INACTIVE]` marker and no `status` field — on exactly the endpoint an
+  agent calls when something already failed. Both queries now select `status`
+  and apply the same label `/v1/read` uses.
+- **`distinct_queries_hit` had no migration.** The column existed only in
+  `CREATE TABLE`, so every DB created before v1.16.71 never got it. `/v1/read`
+  bumps it on every recall and the failure was swallowed by the surrounding
+  except, leaving those users' decay sweep and access tracking permanently
+  frozen — silently, with no audit row. Added the idempotent ALTER the other
+  columns already had; 20 DBs migrated. No decay tombstoning on the first
+  sweep (0 facts past 90 days).
+- **Test isolation:** `TestMigrationV1525` set `ASTOR_DIR` without resetting
+  the audit connection singleton, so it read whichever database the first test
+  in the process had opened. Every matrix leg failed on it, including for
+  commits that never touched this code.
+
+## 1.17.102
+
+### Security
+- **The public tunnel no longer leaks host layout.** Four stats endpoints sat
+  on the passcode-exempt list but are not health probes. Unauthenticated,
+  through the public tunnel, they disclosed: `/v1/lex/stats` every username
+  plus per-user document counts (user enumeration and an activity profile),
+  `/v1/snapshot/stats` audit actors and target fact ids, `/v1/audit/health`
+  absolute DB paths, `/v1/cascade/stats` internal job counters. Only `/health`
+  and `/v1/health` stay exempt, and `/v1/health` returns status + version only
+  when the request is not authorized.
+
 ## 1.17.101
 
 ### Security
@@ -7,23 +52,6 @@
   (host file layout + user enumeration). Loopback is still trusted; the
   dashboard session token still works.
 
-## v1.17.102 — 2026-12-05
-
-### Security: public tunnel no longer leaks host layout
-
-The passcode-exempt list held four stats endpoints that are not health
-probes. An unauthenticated caller through the public tunnel could read:
-
-- `/v1/lex/stats` — every username plus per-user document/term counts
-  (user enumeration + activity profile)
-- `/v1/snapshot/stats` — audit actors, target fact ids, timestamps
-- `/v1/audit/health` — absolute DB paths plus internal counters
-- `/v1/cascade/stats` — internal job counters
-
-Only `/health` and `/v1/health` stay exempt now. `/v1/health` additionally
-returns status + version only when the request is not authorized: exact
-fact/event/embedding counts and the internal feature-flag surface describe
-the deployment's shape, not its liveness.
 
 ## 1.17.100
 
