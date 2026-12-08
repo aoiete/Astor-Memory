@@ -408,8 +408,13 @@ curl -X POST http://127.0.0.1:7803/v1/binding/bind \
 
 Returns the active binding; subsequent calls from the same `chat_id`
 resolve to `user_id=alice` automatically. Bindings are looked up by
-`POST /v1/binding/lookup` with `{platform_id, chat_id}` — the canonical
-"who is this?" resolver at every served level.
+`GET /v1/binding/lookup?platform_id=<id>&chat_id=<id>` — the canonical
+"who is this?" resolver at every served level. (`platform` is accepted as
+an alias for `platform_id`.)
+
+> **Prefer an API key for new integrations.** The bind/lookup pair above
+> resolves identity per message and needs a management credential to set up.
+> A key carries the identity instead: see [API keys](#api-keys).
 
 ### 4. Read / write via the platform-scoped endpoint
 
@@ -524,6 +529,9 @@ public API surface).
 | `/v1/binding/bind` | POST | Bind chat session to user |
 | `/v1/binding/lookup` | GET | Resolve chat_id → user_id |
 | `/v1/binding/list` | GET | List all bindings (admin) |
+| `/v1/binding/api-key` | POST | Issue a per-user key (admin; secret shown once) |
+| `/v1/binding/api-key/list` | GET | List keys — key_id + fingerprint only (admin) |
+| `/v1/binding/api-key/revoke` | POST | Revoke a key (admin) |
 | `/v1/peer/list` | GET | List peer-friends (PPS) |
 | `/v1/peer/add` | POST | Add peer-friend |
 | `/v1/peer/<peer_id>/trust` | POST | Adjust trust score (0–100, default 30) |
@@ -542,6 +550,51 @@ public API surface).
 | `/v1/staleness` | GET | Find references needing refresh |
 
 Full request / response schema: [docs/api.md](docs/api.md).
+
+---
+
+## API keys
+
+An integration that is not a chat bot does not have a platform-issued sender
+id, so it has nothing to resolve `(platform, chat_id)` against — that is what
+made the bind/lookup pair awkward for Muse and anything else HTTP-shaped.
+A key carries the identity instead: one header, no per-message lookup, no
+binding state on the client.
+
+```bash
+am bot apikey issue alice --label alice-muse --platform muse
+# prints the key once — the server keeps only its sha256
+```
+
+Runtime is one header:
+
+```bash
+curl -X POST http://127.0.0.1:7803/v1/write \
+     -H 'Authorization: Bearer astor_sk_...' \
+     -H 'Content-Type: application/json' \
+     -d '{"text": "alice prefers short answers", "kind": "fact"}'
+```
+
+`/v1/read`, `/v1/consult` and `/v1/skill/*/invoke` take the same header.
+`platform` / `chat_id` are no longer required; when a key carries them they
+go to the audit log only. Tier routing stays server-side — a client never
+picks a tier.
+
+**What a key can and cannot do**
+
+- It acts as exactly one `user_id`, with `role='user'` — even when that user
+  is an admin in `user_meta`. A key is a runtime credential for one user's
+  own data, not a management credential.
+- Its scope can only narrow what the role already allows. The default is
+  `read:private write:private read:public`; writing the shared layer is
+  something you grant deliberately (`--scope write:public`).
+- It cannot issue, list or revoke keys. Those stay behind the admin
+  passcode, alongside `am bot promote`.
+- Revocation takes effect on the next request. `am bot apikey list` shows
+  `key_id` and a 12-char fingerprint — never the secret.
+
+Keys are stored hashed, so a database copy cannot be replayed. The plaintext
+exists only in the `issue` response.
 
 ---
 

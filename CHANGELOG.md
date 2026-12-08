@@ -1,3 +1,38 @@
+## 1.17.104
+
+### Added
+- **Per-user API keys.** An integration that is not a chat bot has no
+  platform-issued sender id, so it has nothing to resolve `(platform, chat_id)`
+  against -- that is what made bind/lookup awkward for Muse and anything else
+  HTTP-shaped. `am bot apikey issue <user>` mints a key bound to one user_id
+  and one scope list; runtime is `Authorization: Bearer astor_sk_...` on
+  `/v1/read`, `/v1/write`, `/v1/consult`, `/v1/skill/*/invoke`. No bind, no
+  lookup, no per-message identity resolution. Only the sha256 is stored, so
+  the plaintext exists in the issue response and nowhere else.
+- **A key is never an admin credential.** Its identity is forced to
+  `role='user'` even when `user_meta` says admin, so a key issued for the
+  operator's own account reads that user's data and cannot reach the
+  management plane. Issuing, listing and revoking stay behind the admin
+  passcode, and a key cannot call them.
+- **Scope can only narrow.** A key's scope is checked after the ACL matrix
+  gate, never instead of it, so a scope can take away from what the role
+  allows but never add. Default is `read:private write:private read:public`;
+  `write:public` is granted deliberately.
+
+### Fixed
+- **`/v1/binding/lookup` had no test at all**, which is why its query parameter
+  was named `platform` while `/v1/binding/bind` takes `platform_id`. Lookup now
+  accepts either, and the 400 names the field it wants.
+- **lookup handed out a raw `default_tier`.** `'admin'` is a real tier meaning
+  "the operator's own private bucket", which every consumer resolves to
+  `private_<user_id>` -- a client routing on the raw value had no way to know.
+  The response now carries `storage_tier` already resolved.
+- **The binding 403 told an integrator nothing.** It now says these endpoints
+  provision identities, and names the runtime path: resolve user_id once at
+  setup, then send it as `user` on `/v1/read` and `/v1/write`.
+- **README contradicted itself** on lookup: one section called it POST with a
+  body, the endpoint table said GET.
+
 ## 1.17.103
 
 ### Security

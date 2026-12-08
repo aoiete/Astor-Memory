@@ -1,0 +1,160 @@
+"""API keys: one bearer token replaces the bind/lookup dance at runtime.
+
+The security properties here are the point of the feature, so each has a test:
+a key acts as exactly one user, can never carry admin rights even when its
+owner is an admin, cannot exceed its scope, and cannot issue more keys.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault('ASTOR_DIR', os.environ.get('ASTOR_DIR') or str(Path.home() / '.astor'))
+sys.path.insert(0, os.environ.get('ASTOR_SOURCE_PATH') or str(Path.cwd()))
+
+from astor_memory._internal import bot_binding as bb
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.setattr(bb, '_db_path', lambda: tmp_path / 'bot-binding.db')
+    bb._con = None
+    from astor_memory._internal import acl_layout, audit_logger as _al
+    monkeypatch.setattr(acl_layout, 'get_audit_path', lambda: tmp_path / 'astor_audit.db')
+    _al._reset_audit_conn()
+
+    bb._connect()
+    bb.upsert_user('alice', short_alias='alice', role='user', subscription_plan='free')
+    bb.upsert_user('op', short_alias='op', role='admin', subscription_plan='admin')
+
+    from astor_memory.server import create_app
+    app = create_app(astor_dir=str(tmp_path))
+    app.config['TESTING'] = True
+    with app.test_client() as c:
+        yield c
+    _al._reset_audit_conn()
+
+
+def _issue(client, user_id, **kw):
+    body = {'user_id': user_id, 'user': 'op'}
+    body.update(kw)
+    r = client.post('/v1/binding/api-key', json=body)
+    assert r.status_code == 201, r.get_json()
+    return r.get_json()
+
+
+# ---- issuing ----
+
+def test_issue_returns_the_plaintext_once(client):
+    k = _issue(client, 'alice', label='alice-muse')
+    assert k['api_key'].startswith('astor_sk_')
+    assert k['user_id'] == 'alice'
+    # The default is the user's own bucket plus reading the shared layer;
+    # writing to the layer every other user reads is not a default.
+    assert set(k['scope']) == {'read:private', 'write:private', 'read:public'}
+
+    listed = client.get('/v1/binding/api-key/list?user_id=alice',
+                        json={'user': 'op'}).get_json()['keys']
+    assert len(listed) == 1
+    assert 'api_key' not in listed[0]
+    assert listed[0]['fingerprint'] == k['fingerprint']
+
+
+def test_issue_rejects_a_scope_it_cannot_grant(client):
+    r = client.post('/v1/binding/api-key',
+                    json={'user_id': 'alice', 'user': 'op', 'scope': ['admin:everything']})
+    assert r.status_code == 400
+
+
+def test_issue_rejects_an_unknown_user(client):
+    r = client.post('/v1/binding/api-key', json={'user_id': 'nobody', 'user': 'op'})
+    assert r.status_code == 400
+
+
+def test_a_key_cannot_issue_keys(client):
+    k = _issue(client, 'alice')
+    r = client.post('/v1/binding/api-key',
+                    json={'user_id': 'alice', 'user': 'op'},
+                    headers={'Authorization': f"Bearer {k['api_key']}"})
+    assert r.status_code == 403
+
+
+def test_issuing_needs_an_admin_identity(client):
+    r = client.post('/v1/binding/api-key', json={'user_id': 'alice'})
+    assert r.status_code == 403
+    assert 'runtime_alternative' in r.get_json()
+
+
+# ---- runtime ----
+
+def test_a_key_acts_as_its_own_user(client):
+    k = _issue(client, 'alice')
+    r = client.post('/v1/write', json={'text': 'alice fact', 'kind': 'fact', 'tier': 'private'},
+                    headers={'Authorization': f"Bearer {k['api_key']}"})
+    assert r.status_code != 401, r.get_json()
+
+
+def test_a_key_for_an_admin_user_is_not_an_admin_credential(client):
+    """The whole reason keys exist: an admin's key reads its owner's data, not
+    the management plane. Without this, a key is an unscoped admin token."""
+    k = _issue(client, 'op')
+    r = client.post('/v1/binding/api-key',
+                    json={'user_id': 'alice', 'user': 'op'},
+                    headers={'Authorization': f"Bearer {k['api_key']}"})
+    assert r.status_code == 403
+
+    # And the body cannot talk its way up either.
+    r2 = client.post('/v1/read', json={'user': 'admin', 'user_id': 'admin', 'tier': 'private'},
+                     headers={'Authorization': f"Bearer {k['api_key']}"})
+    assert r2.status_code in (400, 403), r2.get_json()
+
+
+def test_an_unknown_key_is_401(client):
+    r = client.post('/v1/write', json={'text': 'x', 'kind': 'fact'},
+                    headers={'Authorization': 'Bearer astor_sk_not_a_real_key'})
+    assert r.status_code == 401
+    assert r.get_json()['error'] == 'invalid_api_key'
+
+
+def test_a_revoked_key_stops_working(client):
+    k = _issue(client, 'alice')
+    h = {'Authorization': f"Bearer {k['api_key']}"}
+    assert client.post('/v1/write', json={'text': 'before', 'kind': 'fact'}, headers=h).status_code != 401
+
+    r = client.post('/v1/binding/api-key/revoke', json={'key_id': k['key_id'], 'user': 'op'})
+    assert r.status_code == 200
+    assert client.post('/v1/write', json={'text': 'after', 'kind': 'fact'}, headers=h).status_code == 401
+
+
+def test_revoking_twice_is_a_404(client):
+    k = _issue(client, 'alice')
+    assert client.post('/v1/binding/api-key/revoke',
+                       json={'key_id': k['key_id'], 'user': 'op'}).status_code == 200
+    assert client.post('/v1/binding/api-key/revoke',
+                       json={'key_id': k['key_id'], 'user': 'op'}).status_code == 404
+
+
+# ---- scope ----
+
+def test_scope_narrows_but_never_widens(client):
+    """A read-only key cannot write, even though its user's role can."""
+    k = _issue(client, 'alice', scope=['read:private', 'read:public'])
+    h = {'Authorization': f"Bearer {k['api_key']}"}
+    r = client.post('/v1/write', json={'text': 'nope', 'kind': 'fact', 'tier': 'private'},
+                    headers=h)
+    # Either the endpoint refuses, or the ACL refuses with the scope message.
+    assert r.status_code in (400, 403), r.get_json()
+
+
+def test_scope_is_cleared_for_requests_without_a_key(client):
+    """The scope is a thread-local and Flask reuses threads: a leftover scope
+    would silently narrow the next caller's request."""
+    k = _issue(client, 'alice', scope=['read:public'])
+    client.post('/v1/read', json={'query': 'x', 'tier': 'public'},
+                headers={'Authorization': f"Bearer {k['api_key']}"})
+
+    from astor_memory._internal.acl import astor_key_scope
+    assert astor_key_scope() is None

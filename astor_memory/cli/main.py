@@ -664,6 +664,26 @@ def main(argv: list[str] | None = None) -> int:
     bot_p_status = bot_sub.add_parser('status', help='Show bot on/off + platform bindings')
     bot_p_status.set_defaults(func=cmd_bot_status)
 
+    # am bot apikey -- per-user runtime credentials
+    key_p = bot_sub.add_parser('apikey', help='Issue / list / revoke per-user API keys')
+    key_sub = key_p.add_subparsers(dest='apikey_command')
+    key_issue = key_sub.add_parser('issue', help='Issue a key (plaintext shown once)')
+    key_issue.add_argument('user_id', help='User the key acts as')
+    key_issue.add_argument('--label', help='Free-text label for the audit trail')
+    key_issue.add_argument('--platform', help='Metadata only; not needed at runtime')
+    key_issue.add_argument('--chat-id', help='Metadata only; not needed at runtime')
+    key_issue.add_argument('--scope', action='append',
+                           help='Repeatable. Default: read:private write:private read:public')
+    key_issue.add_argument('--expires', help='ISO timestamp; omit for no expiry')
+    key_issue.set_defaults(func=cmd_bot_apikey_issue)
+    key_list = key_sub.add_parser('list', help='List keys (never shows a secret)')
+    key_list.add_argument('user_id', nargs='?', help='Filter to one user')
+    key_list.add_argument('--all', action='store_true', help='Include revoked keys')
+    key_list.set_defaults(func=cmd_bot_apikey_list)
+    key_revoke = key_sub.add_parser('revoke', help='Revoke a key by key_id')
+    key_revoke.add_argument('key_id', help='key_id from `am bot apikey list`')
+    key_revoke.set_defaults(func=cmd_bot_apikey_revoke)
+
     # am admin - admin system operations
     admin_p = subparsers.add_parser('admin', help='admin system operations')
     admin_sub = admin_p.add_subparsers(dest='admin_command')
@@ -5292,6 +5312,72 @@ def cmd_bot_list_users(args) -> int:
             role = roles.get(u, "(default user)")
             print(f'   {u:24s} {role:8s} {"no (dir missing)":8s}')
     return 0
+
+
+def cmd_bot_apikey_issue(args) -> int:
+    """Issue a runtime key for one user. The plaintext is printed once."""
+    _require_admin()
+    from .._internal import bot_binding as bb
+    try:
+        k = bb.issue_api_key(
+            args.user_id,
+            label=args.label,
+            platform=args.platform,
+            chat_id=args.chat_id,
+            scope=args.scope,
+            expires_at=args.expires,
+            actor="cli:admin",
+        )
+    except ValueError as exc:
+        print(f"[ERR] {exc}")
+        return 1
+    print(f"[OK] key_id      {k['key_id']}")
+    print(f"     user_id     {k['user_id']}")
+    print(f"     scope       {', '.join(k['scope'])}")
+    print(f"     fingerprint {k['fingerprint']}")
+    if k["expires_at"]:
+        print(f"     expires     {k['expires_at']}")
+    print()
+    print(f"  {k['api_key']}")
+    print()
+    print("  This is the only time the key is shown. Store it now; the server")
+    print("  keeps only its sha256, so it cannot be recovered later.")
+    return 0
+
+
+def cmd_bot_apikey_list(args) -> int:
+    """List keys. Secrets are not stored, so they cannot be listed."""
+    _require_admin()
+    from .._internal import bot_binding as bb
+    keys = bb.list_api_keys(args.user_id, include_revoked=args.all)
+    if not keys:
+        print("[OK] no keys")
+        return 0
+    print(f"{'key_id':22} {'user_id':12} {'scope':46} {'fingerprint':14} state")
+    for k in keys:
+        state = "revoked" if k["revoked_at"] else (
+            "expired" if k["expires_at"] and k["expires_at"] <= _utc_now_iso()
+            else "active"
+        )
+        print(f"{k['key_id']:22} {k['user_id']:12} {','.join(k['scope']):46} "
+              f"{k['fingerprint']:14} {state}")
+    return 0
+
+
+def cmd_bot_apikey_revoke(args) -> int:
+    """Revoke a key. Takes effect on the next request."""
+    _require_admin()
+    from .._internal import bot_binding as bb
+    if not bb.revoke_api_key(args.key_id, actor="cli:admin"):
+        print(f"[ERR] {args.key_id!r} is unknown or already revoked")
+        return 1
+    print(f"[OK] revoked {args.key_id}")
+    return 0
+
+
+def _utc_now_iso() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def cmd_bot_promote(args) -> int:

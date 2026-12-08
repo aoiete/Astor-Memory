@@ -400,7 +400,7 @@ def _pii_last_24h_count() -> int:
         return 0
 
 
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request
 
 from . import __version__, astor_bus, astor_nest, astor_forge
 
@@ -932,6 +932,19 @@ def _astor_resolve_actor(user_id: str | None) -> tuple[str, str, str | None]:
       ('user:<id>',   'user',  <plan>)  for any active role='user' user
       ('user:anonymous', 'user', 'free') for unknown / inactive callers
     """
+    # A bearer key pins the identity: whatever the body or user_meta says,
+    # this request acts as that one user with role='user'. Checked here rather
+    # than at each call site, because every downstream branch re-resolves from
+    # the body and would otherwise hand an admin user's key admin rights.
+    #
+    # Outside a request there is no key and no app context, so the lookup has
+    # to tolerate both -- CLI callers resolve actors with no Flask context.
+    try:
+        _key_user = getattr(g, 'astor_key_user', None)
+    except RuntimeError:
+        _key_user = None
+    if _key_user is not None:
+        return (f'user:{_key_user}', 'user', 'free')
     from ._internal.bot_binding import get_user as _get_user
     if not user_id or user_id == 'admin':
         return ('admin:admin', 'admin', None)
@@ -1961,6 +1974,67 @@ def create_app(astor_dir: str | None = None) -> Flask:
         # Reset per-request bus/nest tracking lists.
         _request_buses.clear()
         _request_nests.clear()
+        # The scope lives in a thread-local, so it has to be cleared for every
+        # request that carries no key -- Flask reuses worker threads, and a
+        # leftover scope would silently narrow an unrelated caller's request.
+        from ._internal.acl import astor_set_key_scope as _sks
+        _sks(None)
+
+        # A bearer key is the whole identity: it names the user and the scope.
+        # It is resolved here, before any body-derived identity, so a caller
+        # cannot present a key for alice and a body claiming admin.
+        #
+        # The role is forced to 'user' even when user_meta says admin. A key is
+        # a runtime credential for one user's own data; the management plane
+        # (issuing keys, changing ACL) stays behind the passcode. Otherwise a
+        # key issued for the operator's own account would be an admin
+        # credential that outlives any binding and cannot be scoped.
+        _auth = request.headers.get('Authorization', '')
+        if _auth.startswith('Bearer astor_sk_'):
+            from ._internal.bot_binding import verify_api_key as _vak
+            _key = _vak(_auth[len('Bearer '):].strip())
+            if _key is None:
+                return jsonify({
+                    'error': 'invalid_api_key',
+                    'why': 'unknown, revoked or expired key',
+                }), 401
+            g.astor_key = _key
+            g.astor_key_user = _key['user_id']
+            g.astor_key_scope = frozenset(_key['scope'])
+            _sks(_key['scope'])
+            # Views read the parsed body through Flask's cache, so writing the
+            # identity into it here is what the endpoints downstream see.
+            if request.is_json:
+                _body = request.get_json(silent=True) or {}
+            else:
+                _body = None
+            if _body is not None:
+                _body['user'] = _key['user_id']
+                _body['user_id'] = _key['user_id']
+                # platform/chat_id are audit metadata for a key, not agent
+                # context: stamping them into the body makes _resolve_agent_context
+                # see a partial context and reject the write. They are recorded on
+                # the key row and in the audit log instead.
+                # A key names its tier by scope. Without this the write path
+                # falls back to tier=None, which it treats as source -- and
+                # source is admin-only, so every key write came back 403.
+                if 'tier' not in _body:
+                    _scope = g.astor_key_scope
+                    _body['tier'] = 'private' if 'write:private' in _scope else 'public'
+            # Bind the ACL for this key now; the POST branch below re-binds
+            # from the body, so it must see the same forced role.
+            try:
+                astor_init_acl(
+                    actor=f"user:{_key['user_id']}", role='user', tier='public',
+                    user_id=_key['user_id'], subscription_plan='free',
+                )
+            except (ValueError, PermissionError_) as exc:
+                return jsonify({'error': 'acl_init_failed', 'detail': str(exc)}), 403
+            if request.method != 'POST':
+                return None
+            # Fall through: the POST branch below re-binds from the body, now
+            # carrying the key's user_id.
+
         # 2026-08-16: Always bind a default ACL for GET requests (e.g. health,
         # viewer_stats, lex_stats). Without this, Flask worker threads may
         # not have _CURRENT set, and downstream astor_check_* raises
@@ -2224,6 +2298,16 @@ def create_app(astor_dir: str | None = None) -> Flask:
         accumulates one open WAL writer connection per request and external
         direct-connect INSERT operations get 'database is locked' forever.
         """
+        # The key scope is a thread-local and Flask reuses worker threads, so
+        # it must be dropped when the request ends -- not only when the next
+        # one starts. A request that never reached before_request (an early
+        # 404, say) would otherwise run under whatever scope the previous
+        # request on this thread left behind.
+        try:
+            from ._internal.acl import astor_set_key_scope as _sks
+            _sks(None)
+        except Exception:
+            pass
         # v1.16.92: only close handles this request *owns*.
         #
         # astor_bus() and astor_nest() hand out process-wide singletons
@@ -12291,6 +12375,73 @@ def create_app(astor_dir: str | None = None) -> Flask:
             })
         except Exception as e:
             return jsonify({'found': False, 'error': f'{type(e).__name__}: {e}'}), 500
+
+    # ---- API keys: the management plane for the data plane above ----
+    #
+    # Issuing, listing and revoking keys are admin operations: a key is a
+    # standing credential for one user's data, so handing one out is closer to
+    # `am bot promote` than to a runtime read. A key cannot reach any of these.
+
+    def _api_key_admin_denied():
+        """Admin-only, and a bearer key never counts as admin."""
+        if getattr(g, 'astor_key_user', None) is not None:
+            return True
+        if os.environ.get('ASTOR_BINDING_SELF_REGISTER') == '1':
+            return False
+        _b = request.get_json(silent=True) or {}
+        if not _b.get('user'):
+            return True
+        from ._internal.acl import astor_current_acl as _ca
+        return _ca().role != 'admin'
+
+    @app.route('/v1/binding/api-key', methods=['POST'])
+    def binding_api_key_issue():
+        """Issue a key for one user. The plaintext is returned once only."""
+        if _api_key_admin_denied():
+            return _binding_denied_response()
+        body = request.get_json(force=True) or {}
+        user_id = body.get('user_id')
+        if not user_id:
+            return jsonify({'error': 'user_id required'}), 400
+        try:
+            from ._internal.bot_binding import issue_api_key as _issue
+            issued = _issue(
+                user_id,
+                label=body.get('label'),
+                platform=body.get('platform'),
+                chat_id=body.get('chat_id'),
+                scope=body.get('scope'),
+                expires_at=body.get('expires_at'),
+                actor=f"admin:{body.get('user')}",
+            )
+        except ValueError as exc:
+            return jsonify({'error': 'invalid_request', 'detail': str(exc)}), 400
+        return jsonify(issued), 201
+
+    @app.route('/v1/binding/api-key/list', methods=['GET'])
+    def binding_api_key_list():
+        """List keys. Never returns a secret -- only key_id and fingerprint."""
+        if _api_key_admin_denied():
+            return _binding_denied_response()
+        from ._internal.bot_binding import list_api_keys as _list
+        return jsonify({
+            'keys': _list(request.args.get('user_id'),
+                          include_revoked=request.args.get('include_revoked') == '1'),
+        })
+
+    @app.route('/v1/binding/api-key/revoke', methods=['POST'])
+    def binding_api_key_revoke():
+        if _api_key_admin_denied():
+            return _binding_denied_response()
+        body = request.get_json(force=True) or {}
+        key_id = body.get('key_id')
+        if not key_id:
+            return jsonify({'error': 'key_id required'}), 400
+        from ._internal.bot_binding import revoke_api_key as _revoke
+        ok = _revoke(key_id, actor=f"admin:{body.get('user')}")
+        if not ok:
+            return jsonify({'ok': False, 'error': 'unknown or already revoked key_id'}), 404
+        return jsonify({'ok': True, 'key_id': key_id})
 
     @app.route('/v1/binding/list', methods=['GET'])
     def binding_list():
