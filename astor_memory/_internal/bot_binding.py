@@ -9,7 +9,9 @@ Single env: ASTOR_DIR (path to astor root). bot-binding.db = $ASTOR_DIR/bot-bind
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -168,6 +170,30 @@ def _init_schema(con: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_bindings_user ON bindings(user_id);
         CREATE INDEX IF NOT EXISTS idx_bindings_active ON bindings(active);
+
+        -- Per-user API keys: an integrator carries one Bearer token instead of
+        -- resolving (platform, chat_id) -> user_id on every message.
+        --
+        -- Only the sha256 of the key is stored. The plaintext is returned once
+        -- at issue time and never again, so a DB copy cannot be replayed.
+        CREATE TABLE IF NOT EXISTS api_keys (
+            key_id        TEXT PRIMARY KEY,
+            user_id       TEXT NOT NULL,
+            label         TEXT,
+            platform      TEXT,
+            chat_id       TEXT,
+            scope         TEXT NOT NULL DEFAULT '[]',
+            key_sha256    TEXT NOT NULL UNIQUE,
+            fingerprint   TEXT NOT NULL,
+            created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+            created_by    TEXT NOT NULL,
+            expires_at    TEXT,
+            revoked_at    TEXT,
+            revoked_by    TEXT,
+            last_used_at  TEXT,
+            FOREIGN KEY (user_id) REFERENCES user_meta(user_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id);
     """)
     cur.execute("INSERT OR IGNORE INTO _schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
     con.commit()
@@ -938,3 +964,164 @@ def migrate_user_meta_values(dry_run=True) -> dict:
     return {"dry_run": dry_run,
             "default_tier": [(u, v) for u, v in tier_rows],
             "subscription_plan": [(u, v) for u, v in plan_rows]}
+
+
+# --------------------------------------------------------------------------
+# API keys
+#
+# A key is what an integrator carries instead of resolving (platform, chat_id)
+# on every message. It is bound to one user_id and one scope list; the server
+# resolves both from the key and runs the existing ACL checks on top.
+# --------------------------------------------------------------------------
+
+# A key can never grant more than the user's own role already has, so the
+# scope list only ever narrows. These are the values an operator can grant.
+VALID_KEY_SCOPES = frozenset({
+    "read:public", "write:public",
+    "read:private", "write:private",
+})
+
+# The conservative default for a new key: the user's own private bucket, plus
+# reading the shared layer. Writing to the layer every other user reads is not
+# something a new integration gets by default.
+DEFAULT_KEY_SCOPES = ("read:private", "write:private", "read:public")
+
+_KEY_PREFIX = "astor_sk_"
+
+
+def _hash_key(plaintext: str) -> str:
+    return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
+
+
+def issue_api_key(
+    user_id: str,
+    *,
+    label: str | None = None,
+    platform: str | None = None,
+    chat_id: str | None = None,
+    scope: list[str] | tuple[str, ...] | None = None,
+    expires_at: str | None = None,
+    actor: str = "admin:admin",
+) -> dict:
+    """Issue a key for user_id. Returns the plaintext once -- it is not
+    recoverable afterwards, only its hash is stored.
+
+    platform/chat_id are metadata for the audit trail; the key does not need
+    them to work, which is the point: runtime traffic stops calling bind and
+    lookup.
+    """
+    con = _connect()
+    if con.execute("SELECT 1 FROM user_meta WHERE user_id = ?", (user_id,)).fetchone() is None:
+        raise ValueError(f"User {user_id} not found in user_meta")
+
+    scopes = list(scope) if scope is not None else list(DEFAULT_KEY_SCOPES)
+    bad = [s for s in scopes if s not in VALID_KEY_SCOPES]
+    if bad:
+        raise ValueError(
+            f"invalid scope {bad!r}; must be drawn from {sorted(VALID_KEY_SCOPES)}"
+        )
+    if not scopes:
+        raise ValueError("scope must not be empty; a key that grants nothing is a mistake")
+
+    plaintext = _KEY_PREFIX + secrets.token_urlsafe(32)
+    key_id = "ak_" + secrets.token_hex(8)
+    digest = _hash_key(plaintext)
+    con.execute(
+        """INSERT INTO api_keys
+               (key_id, user_id, label, platform, chat_id, scope,
+                key_sha256, fingerprint, created_by, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (key_id, user_id, label, platform, chat_id, json.dumps(scopes),
+         digest, digest[:12], actor, expires_at),
+    )
+    con.commit()
+    _audit(
+        action="admin_op",
+        target=f"api_keys/{key_id}",
+        metadata={"user_id": user_id, "scope": scopes, "platform": platform,
+                  "expires_at": expires_at, "fingerprint": digest[:12]},
+        reason=f"issue api key for {user_id}",
+    )
+    return {
+        "api_key": plaintext,
+        "key_id": key_id,
+        "user_id": user_id,
+        "scope": scopes,
+        "fingerprint": digest[:12],
+        "expires_at": expires_at,
+    }
+
+
+def verify_api_key(plaintext: str) -> dict | None:
+    """Resolve a bearer token to its row, or None when it is unknown,
+    revoked or expired. Updates last_used_at on success.
+    """
+    if not plaintext or not plaintext.startswith(_KEY_PREFIX):
+        return None
+    con = _connect()
+    digest = _hash_key(plaintext)
+    row = con.execute(
+        "SELECT * FROM api_keys WHERE key_sha256 = ?", (digest,)
+    ).fetchone()
+    if row is None or row["revoked_at"]:
+        return None
+    if row["expires_at"]:
+        # Stored as an ISO string; compare lexicographically against UTC now,
+        # which is correct for the Z-suffixed form the endpoint accepts.
+        if row["expires_at"] <= _now_iso():
+            return None
+    con.execute(
+        "UPDATE api_keys SET last_used_at = ? WHERE key_id = ?",
+        (_now_iso(), row["key_id"]),
+    )
+    con.commit()
+    return {
+        "key_id": row["key_id"],
+        "user_id": row["user_id"],
+        "scope": json.loads(row["scope"] or "[]"),
+        "platform": row["platform"],
+        "chat_id": row["chat_id"],
+        "fingerprint": row["fingerprint"],
+    }
+
+
+def list_api_keys(user_id: str | None = None, *, include_revoked: bool = False) -> list[dict]:
+    """List keys without their secret: key_id, owner, scope, fingerprint."""
+    con = _connect()
+    sql = ("SELECT key_id, user_id, label, platform, chat_id, scope, fingerprint,"
+           " created_at, expires_at, revoked_at, last_used_at FROM api_keys WHERE 1=1")
+    args: list = []
+    if user_id:
+        sql += " AND user_id = ?"
+        args.append(user_id)
+    if not include_revoked:
+        sql += " AND revoked_at IS NULL"
+    sql += " ORDER BY created_at DESC"
+    out = []
+    for r in con.execute(sql, args).fetchall():
+        d = dict(r)
+        d["scope"] = json.loads(d["scope"] or "[]")
+        out.append(d)
+    return out
+
+
+def revoke_api_key(key_id: str, *, actor: str = "admin:admin") -> bool:
+    """Revoke a key. Returns False when key_id is unknown or already revoked."""
+    con = _connect()
+    row = con.execute(
+        "SELECT user_id FROM api_keys WHERE key_id = ? AND revoked_at IS NULL", (key_id,)
+    ).fetchone()
+    if row is None:
+        return False
+    con.execute(
+        "UPDATE api_keys SET revoked_at = ?, revoked_by = ? WHERE key_id = ?",
+        (_now_iso(), actor, key_id),
+    )
+    con.commit()
+    _audit(
+        action="admin_op",
+        target=f"api_keys/{key_id}",
+        metadata={"user_id": row["user_id"], "actor": actor},
+        reason=f"revoke api key {key_id}",
+    )
+    return True

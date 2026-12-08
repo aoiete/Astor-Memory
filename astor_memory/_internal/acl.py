@@ -454,6 +454,7 @@ def astor_check_read(tier: str, user_id: str | None = None) -> None:
     ctx = astor_current_acl()
     if tier == "public":
         # Every role can read public
+        _enforce_key_scope("read", tier)
         return
     if tier == "source":
         allowed = _MATRIX[("read", "source")]
@@ -462,9 +463,11 @@ def astor_check_read(tier: str, user_id: str | None = None) -> None:
                 f"actor={ctx.actor!r} (role={ctx.role}) cannot read tier=source; "
                 f"only admin may read source.db"
             )
+        _enforce_key_scope("read", tier)
         return
     if tier == "repo":
         # v1.1: repo tier readable by any role; writer restriction is on write.
+        _enforce_key_scope("read", tier)
         return
     # tier == "private"
     if user_id is None:
@@ -476,6 +479,7 @@ def astor_check_read(tier: str, user_id: str | None = None) -> None:
             f"actor={ctx.actor!r} attempted to read tier=private with user_id=None; "
             f"caller must supply the target user_id"
         )
+    _enforce_key_scope("read", tier)
     # Own private scope is always allowed. The grant system is only for
     # cross-user access.
     if user_id == ctx.user_id:
@@ -539,6 +543,7 @@ def astor_check_write(tier: str, user_id: str | None = None) -> None:
             f"actor={ctx.actor!r} (role={ctx.role}) cannot write tier={tier}; "
             f"allowed roles: {sorted(allowed)}"
         )
+    _enforce_key_scope("write", tier)
 
     # Stage 2: subscription_plan gate (for tier=public, user role only).
     # 2026-09-02: all plans allowed (free / vip / power); quality is enforced
@@ -616,11 +621,48 @@ def astor_user_id() -> str | None:
     return _CURRENT.user_id
 
 
+# --------------------------------------------------------------------------
+# API-key scope narrowing
+#
+# A key's scope list can only ever take away from what the role already
+# allows, so it is enforced after the matrix gate, never instead of it.
+# --------------------------------------------------------------------------
+
+_KEY_SCOPE = threading.local()
+
+
+def astor_set_key_scope(scope) -> None:
+    """Restrict this request to `scope` (e.g. {'read:private','write:private'}).
+
+    Pass None to clear, which is what every non-key caller does -- the default
+    is no restriction at all.
+    """
+    _KEY_SCOPE.value = frozenset(scope) if scope is not None else None
+
+
+def astor_key_scope() -> frozenset | None:
+    return getattr(_KEY_SCOPE, 'value', None)
+
+
+def _enforce_key_scope(action: str, tier: str) -> None:
+    """Deny when a key is in play and its scope does not cover (action, tier)."""
+    scope = astor_key_scope()
+    if scope is None:
+        return
+    needed = f"{action}:{tier}"
+    if needed not in scope:
+        raise PermissionError_(
+            f"api key scope does not allow {needed}; "
+            f"key grants {sorted(scope)}"
+        )
+
+
 __all__ = [
     "Role", "AccessContext", "PermissionError_",
     "astor_init_acl", "astor_current_acl",
     "astor_check_read", "astor_check_write", "astor_check_bot_admin",
     "astor_actor_id", "astor_user_id",
+    "astor_set_key_scope", "astor_key_scope",
     "own_private_scope",
 ]
 
