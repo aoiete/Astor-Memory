@@ -12069,10 +12069,28 @@ def create_app(astor_dir: str | None = None) -> Flask:
         from ._internal.acl import astor_current_acl as _ca
         return _ca().role != 'admin'
 
+    def _binding_denied_response():
+        # These three endpoints are provisioning, not runtime traffic: they
+        # create users, grant roles and point chat_ids at them. That is why
+        # they need an admin identity. A bot that only needs to read and write
+        # as its own user should not call them at all -- resolve the user once
+        # at provisioning time and keep the user_id.
+        return jsonify({
+            'error': 'permission_denied',
+            'why': 'binding endpoints provision identities and need an admin '
+                   'identity declared in "user"',
+            'runtime_alternative': 'resolve the user_id once when you set the '
+                                   'integration up, then send it as "user" on '
+                                   '/v1/read and /v1/write; no bind or lookup '
+                                   'is needed per message',
+            'provisioning': 'am bot bind-platform, or POST here with "user" set '
+                            'to an admin identity',
+        }), 403
+
     @app.route('/v1/binding/platform', methods=['POST'])
     def binding_register_platform():
         if _binding_write_denied():
-            return jsonify({'error': 'permission_denied'}), 403
+            return _binding_denied_response()
         body = request.get_json(force=True) or {}
         platform_id = body.get('platform_id')  # e.g. "muse" or "muse:bot_alpha"
         account_token = body.get('account_token') or ''
@@ -12107,7 +12125,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
     @app.route('/v1/binding/user', methods=['POST'])
     def binding_register_user():
         if _binding_write_denied():
-            return jsonify({'error': 'permission_denied'}), 403
+            return _binding_denied_response()
         body = request.get_json(force=True) or {}
         user_id = body.get('user_id')
         if not user_id:
@@ -12161,7 +12179,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
     @app.route('/v1/binding/bind', methods=['POST'])
     def binding_bind():
         if _binding_write_denied():
-            return jsonify({'error': 'permission_denied'}), 403
+            return _binding_denied_response()
         body = request.get_json(force=True) or {}
         platform_id = body.get('platform_id')
         chat_id = body.get('chat_id')
@@ -12218,12 +12236,17 @@ def create_app(astor_dir: str | None = None) -> Flask:
 
     @app.route('/v1/binding/lookup', methods=['GET'])
     def binding_lookup():
-        platform_id = request.args.get('platform')
+        # /v1/binding/bind takes `platform_id` in its JSON body; this endpoint
+        # took `platform` in the query string. An integrator reading both
+        # endpoints has to guess which name this one wants, and the 400 below
+        # does not say. Accept either; `platform_id` matches bind.
+        platform_id = request.args.get('platform_id') or request.args.get('platform')
         chat_id = request.args.get('chat_id')
         if not platform_id or not chat_id:
             return jsonify({
-                'error': 'platform and chat_id required',
-                'usage': '/v1/binding/lookup?platform=muse&chat_id=<their_chat_id>',
+                'error': 'platform_id and chat_id required',
+                'usage': '/v1/binding/lookup?platform_id=muse&chat_id=<their_chat_id>',
+                'note': 'platform is accepted as an alias for platform_id',
             }), 400
         try:
             import sqlite3 as _sqlite3
@@ -12245,6 +12268,13 @@ def create_app(astor_dir: str | None = None) -> Flask:
                     'chat_id': chat_id,
                     'note': 'no active binding — register platform + bind chat_id first',
                 }), 404
+            # 'admin' is a real default_tier meaning "the operator's own
+            # private bucket", which every astor consumer resolves to
+            # private_<user_id>. An integrator reading only this response has
+            # no way to know that, and 'admin' reads like a role. storage_tier
+            # is the value to route with; default_tier stays for callers that
+            # already map it themselves.
+            _dt = row['default_tier']
             return jsonify({
                 'found': True,
                 'platform_id': row['platform_id'],
@@ -12253,7 +12283,8 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 'short_alias': row['short_alias'],
                 'role': row['role'],
                 'subscription_plan': row['subscription_plan'],
-                'default_tier': row['default_tier'],
+                'default_tier': _dt,
+                'storage_tier': 'private' if _dt == 'admin' else _dt,
                 'trusted_agent': bool(row['trusted_agent']),
                 'timezone': row['timezone'],
                 'scope': row['scope'],
