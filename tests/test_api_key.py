@@ -97,6 +97,41 @@ def test_a_key_acts_as_its_own_user(client):
     assert r.status_code != 401, r.get_json()
 
 
+def test_a_key_write_without_a_tier_lands_in_its_own_bucket(client):
+    """The whole point of a key is that the client does not pick a tier.
+
+    With no tier in the body, the write path falls back to source -- which is
+    admin-only -- so every key write came back 403 until the hook derived the
+    tier from the key's scope.
+    """
+    k = _issue(client, 'alice')
+    r = client.post('/v1/write', json={'text': 'alice fact, no tier given', 'kind': 'fact'},
+                    headers={'Authorization': f"Bearer {k['api_key']}"})
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert body['effective_user_id'] == 'alice'
+
+
+def test_a_read_only_key_without_a_tier_cannot_write(client):
+    """A key whose scope has no write:private falls back to public, and a key
+    with no write scope at all must not write anywhere."""
+    k = _issue(client, 'alice', scope=['read:private', 'read:public'])
+    r = client.post('/v1/write', json={'text': 'should not land', 'kind': 'fact'},
+                    headers={'Authorization': f"Bearer {k['api_key']}"})
+    assert r.status_code in (400, 403), r.get_json()
+
+
+def test_a_key_body_cannot_smuggle_agent_context(client):
+    """platform/chat_id are key metadata, not agent context. Stamping them into
+    the body made _resolve_agent_context see a partial context and reject the
+    write with invalid_agent_context."""
+    k = _issue(client, 'alice', platform='muse', chat_id='c1')
+    r = client.post('/v1/write', json={'text': 'alice fact with key metadata', 'kind': 'fact'},
+                    headers={'Authorization': f"Bearer {k['api_key']}"})
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json().get('error') != 'invalid_agent_context'
+
+
 def test_a_key_for_an_admin_user_is_not_an_admin_credential(client):
     """The whole reason keys exist: an admin's key reads its owner's data, not
     the management plane. Without this, a key is an unscoped admin token."""
