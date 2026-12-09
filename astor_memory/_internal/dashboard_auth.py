@@ -453,6 +453,26 @@ def request_is_authorized(headers, remote_addr: str, method: str,
     if pc and check_passcode(pc):
         return True, "passcode"
 
+    # A bearer API key is a credential in its own right: it names one user and
+    # one scope, and the ACL layer resolves both. An integrator reaching this
+    # server over the public tunnel has no passcode and should not need one --
+    # the passcode is the operator's management credential, and requiring it
+    # here would mean handing an integrator the keys to the management plane.
+    #
+    # The key is verified, not just pattern-matched: an unknown, revoked or
+    # expired key must not open the gate, and the ACL hook that runs next
+    # returns its own 401 for those. A key can never reach the management
+    # endpoints -- the ACL forces role='user' and those routes check for admin.
+    auth = (headers.get("Authorization") or "").strip()
+    if auth.startswith("Bearer astor_sk_"):
+        try:
+            from .bot_binding import verify_api_key as _vak
+        except Exception:
+            return False, "need_passcode"
+        if _vak(auth[len("Bearer "):].strip()) is not None:
+            return True, "api_key"
+        return False, "invalid_api_key"
+
     # Peer protocol reads are how the federation works, and they expose
     # only the public tier. But the whole /v1/peer/ namespace cannot be
     # open: /v1/peer/list returns the whole relationship graph (who
