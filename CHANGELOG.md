@@ -1,3 +1,15 @@
+## 1.17.105
+
+### Fixed
+- **A key did not work over the public tunnel.** The passcode gate runs before
+  the ACL hook and knew nothing about bearer keys, so an integrator reaching
+  this server from outside got `passcode_required` and never reached key
+  resolution -- the feature was live only on loopback. A key is a credential in
+  its own right and now opens the gate, verified rather than pattern-matched:
+  an unknown, revoked or expired key is refused. A key still cannot reach the
+  management endpoints, because the ACL forces role='user' and those routes
+  check for admin.
+
 ## 1.17.104
 
 ### Added

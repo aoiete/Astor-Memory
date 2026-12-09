@@ -193,3 +193,41 @@ def test_scope_is_cleared_for_requests_without_a_key(client):
 
     from astor_memory._internal.acl import astor_key_scope
     assert astor_key_scope() is None
+
+
+# ---- the public tunnel ----
+#
+# A key is only useful if it works where an integrator actually is: behind
+# the passcode gate, over the tunnel. These test request_is_authorized
+# directly, because that is the gate the ACL hook never reaches.
+
+def _auth(headers, remote="203.0.113.9", method="POST", path="/v1/read"):
+    from astor_memory._internal import dashboard_auth as da
+    return da.request_is_authorized(headers, remote, method, path, host="astor.example.com")
+
+
+def test_a_key_opens_the_passcode_gate_from_outside(client):
+    k = _issue(client, 'alice')
+    allowed, reason = _auth({'Authorization': f"Bearer {k['api_key']}"})
+    assert allowed, reason
+    assert reason == 'api_key'
+
+
+def test_an_unknown_key_does_not_open_the_gate(client):
+    allowed, reason = _auth({'Authorization': 'Bearer astor_sk_not_a_real_key'})
+    assert not allowed
+    assert reason == 'invalid_api_key'
+
+
+def test_a_revoked_key_does_not_open_the_gate(client):
+    k = _issue(client, 'alice')
+    client.post('/v1/binding/api-key/revoke', json={'key_id': k['key_id'], 'user': 'op'})
+    allowed, reason = _auth({'Authorization': f"Bearer {k['api_key']}"})
+    assert not allowed
+    assert reason == 'invalid_api_key'
+
+
+def test_no_credential_still_asks_for_the_passcode(client):
+    allowed, reason = _auth({})
+    assert not allowed
+    assert reason == 'need_passcode'
