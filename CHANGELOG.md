@@ -1,3 +1,18 @@
+## 1.17.107
+
+### Fixed
+- **A non-admin key naming another user in the body now gets a 403, not a
+  silent self-rewrite.** The bearer hook used to overwrite `user` / `user_id`
+  in the request body with the key owner, so a caller that asked to read
+  `admin`'s private tier returned a 200 with its own (empty) bucket -- a
+  cross-user read attempt hidden behind a success. Now a non-admin key that
+  explicitly names anyone but itself is rejected with
+  `cross_user_forbidden`; naming itself or omitting the target is still fine.
+  Admin keys are unconstrained (they act as their own operator). This makes
+  "a user may read only their own private tier plus public" a loud 403
+  instead of a quiet 200, so a leaked or mis-scoped key trying to reach
+  someone else's data leaves a 403 in the audit trail.
+
 ## 1.17.106
 
 ### Added

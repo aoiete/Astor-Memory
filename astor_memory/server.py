@@ -2013,6 +2013,24 @@ def create_app(astor_dir: str | None = None) -> Flask:
             else:
                 _body = None
             if _body is not None:
+                # v1.17.107: a caller may name a target user in the body. The
+                # old behaviour silently rewrote that target to the key owner,
+                # so a non-admin key that thought it was reading 'admin''s
+                # private tier returned 200 with its own (empty) bucket -- a
+                # cross-user read attempt hidden behind a success. Make it
+                # loud: a non-admin key that explicitly names anyone but
+                # itself is a 403, not a quiet self-rewrite. Admin keys keep
+                # targeting their own bucket (cross-user is the management
+                # plane, not a key operation).
+                _declared_user = _body.get('user') or _body.get('user_id')
+                if (_declared_user
+                        and _declared_user != _key['user_id']
+                        and not g.astor_key_admin):
+                    return jsonify({
+                        'error': 'cross_user_forbidden',
+                        'why': ('this key may only access its own private '
+                                'tier and the public tier'),
+                    }), 403
                 _body['user'] = _key['user_id']
                 _body['user_id'] = _key['user_id']
                 # platform/chat_id are audit metadata for a key, not agent

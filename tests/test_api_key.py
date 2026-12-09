@@ -132,6 +132,44 @@ def test_a_key_body_cannot_smuggle_agent_context(client):
     assert r.get_json().get('error') != 'invalid_agent_context'
 
 
+def test_a_non_admin_key_cannot_target_another_user(client):
+    """A non-admin key that names a target user other than its own owner is
+    rejected, not silently rewritten to the owner.
+
+    The old behaviour rewrote user_id in the body to the key owner, so a
+    caller that asked to read admin's private tier got a 200 back with its
+    own (empty) bucket -- a cross-user read attempt hidden behind a success.
+    Now it is a 403.
+    """
+    k = _issue(client, 'alice', scope=['read:private', 'read:public'])
+    h = {'Authorization': f"Bearer {k['api_key']}"}
+    # explicitly naming someone else is forbidden
+    r = client.post('/v1/read', json={'query': 'x', 'tier': 'private',
+                                      'user_id': 'op'}, headers=h)
+    assert r.status_code == 403, r.get_json()
+    assert r.get_json().get('error') == 'cross_user_forbidden'
+    r = client.post('/v1/read', json={'query': 'x', 'tier': 'private',
+                                      'user': 'bob'}, headers=h)
+    assert r.status_code == 403, r.get_json()
+    # naming itself is fine
+    r = client.post('/v1/read', json={'query': 'x', 'tier': 'private',
+                                      'user_id': 'alice'}, headers=h)
+    assert r.status_code == 200, r.get_json()
+    # omitting the target is fine
+    r = client.post('/v1/read', json={'query': 'x', 'tier': 'private'}, headers=h)
+    assert r.status_code == 200, r.get_json()
+
+
+def test_an_admin_key_may_target_its_own_bucket(client):
+    """Admin keys keep reading/writing their own bucket; the cross-user
+    check only constrains non-admin keys."""
+    k = _issue(client, 'op', scope=['read:private', 'read:public'])
+    h = {'Authorization': f"Bearer {k['api_key']}"}
+    r = client.post('/v1/read', json={'query': 'x', 'tier': 'private',
+                                      'user_id': 'op'}, headers=h)
+    assert r.status_code == 200, r.get_json()
+
+
 def test_an_admin_users_key_carries_admin_rights(client):
     """A key for a user whose user_meta role is admin acts as admin.
 
