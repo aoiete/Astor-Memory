@@ -981,6 +981,11 @@ VALID_KEY_SCOPES = frozenset({
     "read:private", "write:private",
 })
 
+# Source is the machine's own SSoT layer. It is admin-only in the ACL matrix,
+# so it is only grantable to a key whose user is an admin in user_meta -- see
+# issue_api_key. A key for a non-admin user can never hold these.
+ADMIN_ONLY_KEY_SCOPES = frozenset({"read:source", "write:source"})
+
 # The conservative default for a new key: the user's own private bucket, plus
 # reading the shared layer. Writing to the layer every other user reads is not
 # something a new integration gets by default.
@@ -1011,14 +1016,29 @@ def issue_api_key(
     lookup.
     """
     con = _connect()
-    if con.execute("SELECT 1 FROM user_meta WHERE user_id = ?", (user_id,)).fetchone() is None:
+    meta = con.execute(
+        "SELECT role, subscription_plan FROM user_meta WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    if meta is None:
         raise ValueError(f"User {user_id} not found in user_meta")
 
+    # Whether this key carries admin rights is decided by user_meta, never by
+    # a parameter: the operator cannot mint an admin key for a non-admin user
+    # by asking nicely, and a key for an admin user is admin whether or not
+    # the caller thought about it.
+    owner_is_admin = meta["role"] == "admin"
+
     scopes = list(scope) if scope is not None else list(DEFAULT_KEY_SCOPES)
-    bad = [s for s in scopes if s not in VALID_KEY_SCOPES]
+    allowed = VALID_KEY_SCOPES | (ADMIN_ONLY_KEY_SCOPES if owner_is_admin else frozenset())
+    bad = [s for s in scopes if s not in allowed]
     if bad:
+        if set(bad) & ADMIN_ONLY_KEY_SCOPES:
+            raise ValueError(
+                f"scope {sorted(set(bad) & ADMIN_ONLY_KEY_SCOPES)!r} is admin-only; "
+                f"{user_id!r} has role={meta['role']!r}, so a key for it cannot hold it"
+            )
         raise ValueError(
-            f"invalid scope {bad!r}; must be drawn from {sorted(VALID_KEY_SCOPES)}"
+            f"invalid scope {bad!r}; must be drawn from {sorted(allowed)}"
         )
     if not scopes:
         raise ValueError("scope must not be empty; a key that grants nothing is a mistake")
@@ -1047,6 +1067,7 @@ def issue_api_key(
         "key_id": key_id,
         "user_id": user_id,
         "scope": scopes,
+        "is_admin": owner_is_admin,
         "fingerprint": digest[:12],
         "expires_at": expires_at,
     }
@@ -1075,6 +1096,14 @@ def verify_api_key(plaintext: str) -> dict | None:
         (_now_iso(), row["key_id"]),
     )
     con.commit()
+    # The role comes from user_meta at verify time, not from anything stored
+    # on the key: demoting the user revokes the key's admin rights on the next
+    # request, and there is no key column to keep in sync.
+    meta = con.execute(
+        "SELECT role, subscription_plan FROM user_meta WHERE user_id = ?",
+        (row["user_id"],),
+    ).fetchone()
+    is_admin = meta is not None and meta["role"] == "admin"
     return {
         "key_id": row["key_id"],
         "user_id": row["user_id"],
@@ -1082,6 +1111,7 @@ def verify_api_key(plaintext: str) -> dict | None:
         "platform": row["platform"],
         "chat_id": row["chat_id"],
         "fingerprint": row["fingerprint"],
+        "is_admin": is_admin,
     }
 
 

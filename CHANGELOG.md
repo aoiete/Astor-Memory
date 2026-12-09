@@ -1,3 +1,24 @@
+## 1.17.106
+
+### Added
+- **A key for an admin user carries admin rights.** The muse binding on
+  `admin` could not use a key at all, because every key was forced to
+  `role='user'` and user cannot read the source tier. A key now takes its
+  role from `user_meta` at verify time, so a key issued for a user whose
+  `role='admin'` acts as admin and can hold `read:source` / `write:source`.
+  The role is read on every request rather than stored on the key, so
+  demoting the user drops the key's admin rights on the next call -- there is
+  no key column to keep in sync.
+- **The admin boundary is enforced by `user_meta`, not by the scope argument.**
+  Asking for `read:source` on a key for a non-admin user is refused at issue
+  time. This is the "only the admin user's muse gets admin, other muse users
+  do not" rule: it follows the user's role, so it cannot be talked around.
+
+### Unchanged
+- **An admin key still cannot issue, list or revoke keys.** Admin rights on the
+  data plane do not reach the management plane: handing out privilege stays
+  behind the passcode, as does `am bot promote`.
+
 ## 1.17.105
 
 ### Fixed

@@ -132,19 +132,56 @@ def test_a_key_body_cannot_smuggle_agent_context(client):
     assert r.get_json().get('error') != 'invalid_agent_context'
 
 
-def test_a_key_for_an_admin_user_is_not_an_admin_credential(client):
-    """The whole reason keys exist: an admin's key reads its owner's data, not
-    the management plane. Without this, a key is an unscoped admin token."""
+def test_an_admin_users_key_carries_admin_rights(client):
+    """A key for a user whose user_meta role is admin acts as admin.
+
+    This is what lets the muse binding on admin use a key at all: without it
+    the operator's own integration could not read the source tier.
+    """
+    k = _issue(client, 'op', scope=['read:source', 'write:source', 'read:private',
+                                    'write:private', 'read:public', 'write:public'])
+    assert k['is_admin'] is True
+    r = client.post('/v1/read', json={'query': 'x', 'tier': 'source'},
+                    headers={'Authorization': f"Bearer {k['api_key']}"})
+    assert r.status_code == 200, r.get_json()
+
+
+def test_an_admin_key_still_cannot_issue_keys(client):
+    """Admin rights on the data plane do not reach the management plane.
+
+    Issuing a key is how privilege is handed out, so it stays behind the
+    passcode even for a key whose owner is an admin.
+    """
     k = _issue(client, 'op')
     r = client.post('/v1/binding/api-key',
                     json={'user_id': 'alice', 'user': 'op'},
                     headers={'Authorization': f"Bearer {k['api_key']}"})
     assert r.status_code == 403
 
-    # And the body cannot talk its way up either.
-    r2 = client.post('/v1/read', json={'user': 'admin', 'user_id': 'admin', 'tier': 'private'},
-                     headers={'Authorization': f"Bearer {k['api_key']}"})
-    assert r2.status_code in (400, 403), r2.get_json()
+
+def test_a_non_admin_key_cannot_be_given_source_scope(client):
+    """The boundary the user asked for: only the admin user's key may reach
+    source. It is decided by user_meta, not by the scope argument."""
+    r = client.post('/v1/binding/api-key',
+                    json={'user_id': 'alice', 'user': 'op', 'scope': ['read:source']})
+    assert r.status_code == 400
+    assert 'admin-only' in r.get_json()['detail']
+
+
+def test_demoting_the_owner_drops_the_keys_admin_rights(client):
+    """The role is read from user_meta at verify time, so demoting the user
+    revokes the key's admin rights on the next request -- no key column to
+    keep in sync."""
+    k = _issue(client, 'op')
+    assert k['is_admin'] is True
+
+    from astor_memory._internal import bot_binding as bb
+    con = bb._connect()
+    con.execute("UPDATE user_meta SET role = 'user' WHERE user_id = 'op'")
+    con.commit()
+
+    verified = bb.verify_api_key(k['api_key'])
+    assert verified['is_admin'] is False
 
 
 def test_an_unknown_key_is_401(client):
