@@ -941,9 +941,12 @@ def _astor_resolve_actor(user_id: str | None) -> tuple[str, str, str | None]:
     # to tolerate both -- CLI callers resolve actors with no Flask context.
     try:
         _key_user = getattr(g, 'astor_key_user', None)
+        _key_admin = getattr(g, 'astor_key_admin', False)
     except RuntimeError:
-        _key_user = None
+        _key_user, _key_admin = None, False
     if _key_user is not None:
+        if _key_admin:
+            return (f'admin:{_key_user}', 'admin', None)
         return (f'user:{_key_user}', 'user', 'free')
     from ._internal.bot_binding import get_user as _get_user
     if not user_id or user_id == 'admin':
@@ -2000,6 +2003,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 }), 401
             g.astor_key = _key
             g.astor_key_user = _key['user_id']
+            g.astor_key_admin = bool(_key.get('is_admin'))
             g.astor_key_scope = frozenset(_key['scope'])
             _sks(_key['scope'])
             # Views read the parsed body through Flask's cache, so writing the
@@ -2020,14 +2024,25 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 # source is admin-only, so every key write came back 403.
                 if 'tier' not in _body:
                     _scope = g.astor_key_scope
-                    _body['tier'] = 'private' if 'write:private' in _scope else 'public'
+                    if 'write:source' in _scope:
+                        _body['tier'] = 'source'
+                    elif 'write:private' in _scope:
+                        _body['tier'] = 'private'
+                    else:
+                        _body['tier'] = 'public'
             # Bind the ACL for this key now; the POST branch below re-binds
             # from the body, so it must see the same forced role.
             try:
-                astor_init_acl(
-                    actor=f"user:{_key['user_id']}", role='user', tier='public',
-                    user_id=_key['user_id'], subscription_plan='free',
-                )
+                if g.astor_key_admin:
+                    astor_init_acl(
+                        actor=f"admin:{_key['user_id']}", role='admin', tier='public',
+                        user_id=_key['user_id'], subscription_plan=None,
+                    )
+                else:
+                    astor_init_acl(
+                        actor=f"user:{_key['user_id']}", role='user', tier='public',
+                        user_id=_key['user_id'], subscription_plan='free',
+                    )
             except (ValueError, PermissionError_) as exc:
                 return jsonify({'error': 'acl_init_failed', 'detail': str(exc)}), 403
             if request.method != 'POST':
