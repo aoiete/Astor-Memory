@@ -1,3 +1,13 @@
+## 1.17.110
+
+### Fixed
+- **Linked expansion now applies the public-tier commons rule.** The helper's
+  liveness check carried enrich's tombstone / expiry / valid_until filters but
+  not `visibility = 'commons'`, so a personal row in the public bus could have
+  ridden in on a link and relied on enrich to drop it downstream. The live
+  public bus holds only commons rows, so nothing leaked -- but the helper must
+  not depend on that. Covered by a test that fails if the filter is removed.
+
 ## 1.17.109
 
 ### Added
