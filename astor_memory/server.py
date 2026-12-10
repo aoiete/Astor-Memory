@@ -10145,6 +10145,10 @@ def create_app(astor_dir: str | None = None) -> Flask:
         ranked = sorted(weighted.items(), key=lambda x: x[1], reverse=True)[:top_k]
 
         # v1.17.109: linked-fact expansion (off unless ASTOR_LINKED_EXPAND=1).
+        # Rows are APPENDED below the anchors, so the response can hold up to
+        # top_k + 2. Do not trim back to top_k: the appended rows are the
+        # whole point, and a tail trim would drop exactly them. A caller that
+        # slices to top_k itself simply opts out of the expansion.
         if os.environ.get('ASTOR_LINKED_EXPAND') == '1':
             try:
                 ranked = _linked_expand(ranked)
