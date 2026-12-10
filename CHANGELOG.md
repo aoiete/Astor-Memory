@@ -1,3 +1,18 @@
+## 1.17.109
+
+### Added
+- **Linked-fact expansion in `/v1/read/multi`, off unless `ASTOR_LINKED_EXPAND=1`.**
+  `parent_fact_ids` edges were written on every write and never read back.
+  Expansion now pulls in linked facts the query missed, restricted to the
+  0.95-0.98 cosine band -- measured on the live admin bus (24,506 edges with
+  both ends alive), that band is the "same fact, different wording" zone
+  (15.6% of live edges) while >= 0.98 is near-duplicate and < 0.90 is
+  same-topic noise. Tombstoned parents are skipped: 41.9% of all edges point
+  at a dead or missing fact, and serving those would resurrect deleted
+  content. Capped at 2 links per result, each scored just below its anchor.
+  On a 60-pair eval set drawn from the same bus, recall@5 goes 0.583 -> 0.783
+  and pairs fully retrieved go 21/60 -> 41/60.
+
 ## 1.17.108
 
 ### Changed
