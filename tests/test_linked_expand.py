@@ -140,3 +140,46 @@ def test_personal_row_in_public_tier_is_not_expanded(scope):
                      (int(personal),))
     bus.conn.commit()
     assert personal not in _expand([(('public', None, anchor), 1.0)])
+
+
+# --- v1.17.112: the 0.90-0.95 second band -------------------------------
+
+def test_second_band_expands_when_numbers_and_length_agree(scope):
+    """0.90-0.95 + same numbers + similar length = restatement, expand it."""
+    bus, nest = scope
+    anchor = _seed(bus, nest, 'v19 retrain 因 max_length=2048 不足, labels 全 mask 成 -100', 1.0)
+    twin = _seed(bus, nest, 'v19 模型 max_length=2048 太短导致 labels 全 mask 成 -100', 0.93)
+    _link(bus, anchor, [twin])
+    assert twin in _expand([(('public', None, anchor), 1.0)])
+
+
+def test_second_band_rejects_different_numbers(scope):
+    """Same topic, different numbers = different fact. Must not expand.
+
+    The live bus has pairs like this with opposite conclusions; expanding
+    them would put a contradicting fact next to its anchor.
+    """
+    bus, nest = scope
+    anchor = _seed(bus, nest, 'holdem 335 sessions 1701 hours 50665 hands profit 110403', 1.0)
+    other = _seed(bus, nest, 'PLO 43 sessions 268 hours 6696 hands profit 14658', 0.93)
+    _link(bus, anchor, [other])
+    assert other not in _expand([(('public', None, anchor), 1.0)])
+
+
+def test_second_band_rejects_wildly_shorter_candidate(scope):
+    """A much shorter candidate is a summary of something else, not a restatement."""
+    bus, nest = scope
+    anchor = _seed(bus, nest, 'astor 9-DB layout: 3 tier x 3 store, 每个用户独立 bus+nest+forge 三库, '
+                               'public 层 commons 可见, private 层按 user 隔离, source 层存原始证据', 1.0)
+    short = _seed(bus, nest, 'astor 是 9 个 DB', 0.93)
+    _link(bus, anchor, [short])
+    assert short not in _expand([(('public', None, anchor), 1.0)])
+
+
+def test_second_band_allows_text_without_numbers(scope):
+    """No numbers on either side is not evidence against; fall through to length."""
+    bus, nest = scope
+    anchor = _seed(bus, nest, '用户使用中文交流, 回复需用中文', 1.0)
+    twin = _seed(bus, nest, '用户使用中文与 AI 交流, 要求 AI 用中文回复', 0.93)
+    _link(bus, anchor, [twin])
+    assert twin in _expand([(('public', None, anchor), 1.0)])

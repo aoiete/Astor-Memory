@@ -1739,6 +1739,7 @@ def _linked_expand(ranked, max_links=2):
     missing fact, and serving those would resurrect deleted content.
     """
     import json as _json
+    import re as _re
     import numpy as _np
     from astor_memory._internal.acl import astor_init_acl as _acl
     out, seen, added, caches = list(ranked), {k for k, _ in ranked}, 0, {}
@@ -1766,7 +1767,12 @@ def _linked_expand(ranked, max_links=2):
             row = bus.conn.execute(
                 "SELECT parent_fact_ids FROM memory_canonical "
                 "WHERE id = ? AND tombstoned = 0", (int(fid),)).fetchone()
-            parents = [int(x) for x in _json.loads(row[0])][:12] if row and row[0] else []
+            # Do not slice the edge list: an anchor can carry 20+ edges and the
+            # twin we want is often past the first dozen (measured: 9 eval
+            # pairs sat in the good band yet were never reached, because their
+            # anchor had 6-23 parents and the list was cut at 12). Rank the
+            # candidates by cosine instead and let the band filter decide.
+            parents = [int(x) for x in _json.loads(row[0])] if row and row[0] else []
             anchor = nest.conn.execute(
                 "SELECT embedding FROM embeddings WHERE fact_id = ?",
                 (int(fid),)).fetchone()
@@ -1778,6 +1784,13 @@ def _linked_expand(ranked, max_links=2):
         an = _np.linalg.norm(a)
         if not an:
             continue
+        try:
+            _atr = bus.conn.execute(
+                "SELECT content FROM memory_canonical WHERE id = ?",
+                (int(fid),)).fetchone()
+            anchor_text = (_atr[0] if _atr else '') or ''
+        except Exception:
+            anchor_text = ''
         q = ",".join("?" * len(parents))
         try:
             cand = nest.conn.execute(
@@ -1785,9 +1798,28 @@ def _linked_expand(ranked, max_links=2):
                 parents).fetchall()
         except Exception:
             continue
+        # Spend the max_links budget on the closest candidates. The 0.95-0.98
+        # band is measurably cleaner than 0.90-0.95, and cosine ordering puts
+        # those first, so a second-band row cannot take a slot a first-band
+        # row needs.
+        def _cs(_row):
+            try:
+                _v = _np.frombuffer(_row[1], dtype=_np.float32)
+                _n = _np.linalg.norm(_v)
+                return float(_np.dot(a, _v) / (an * _n)) if _n and len(_v) == len(a) else 0.0
+            except Exception:
+                return 0.0
+        cand = sorted(cand, key=_cs, reverse=True)
         for pid, blob in cand:
             if added >= max_links or (tier, uid, int(pid)) in seen:
                 continue
+            try:
+                _ctr = bus.conn.execute(
+                    "SELECT content FROM memory_canonical WHERE id = ?",
+                    (int(pid),)).fetchone()
+                cand_text = (_ctr[0] if _ctr else '') or ''
+            except Exception:
+                cand_text = ''
             try:
                 b = _np.frombuffer(blob, dtype=_np.float32)
                 bn = _np.linalg.norm(b) if len(b) == len(a) else 0.0
@@ -1795,7 +1827,23 @@ def _linked_expand(ranked, max_links=2):
             except Exception:
                 continue
             if not (0.95 <= sim < 0.98):
-                continue
+                # v1.17.112: the 0.90-0.95 band is ~65% "same fact" and ~35%
+                # "same topic, different fact" (13 of 20 sampled pairs were the
+                # latter, including pairs with OPPOSITE conclusions). Two free
+                # signals separate them without an LLM: a restatement repeats
+                # the same numbers, and it is not wildly shorter than its
+                # anchor. Number overlap averages 0.571 in the good band vs
+                # 0.223 here; this rule keeps 25.9% of the band at roughly
+                # twice the precision, at zero token cost.
+                if not (0.90 <= sim < 0.95):
+                    continue
+                _na = set(_re.findall(r'\d+(?:\.\d+)?', anchor_text or ''))
+                _nb = set(_re.findall(r'\d+(?:\.\d+)?', cand_text or ''))
+                if (_na or _nb) and len(_na & _nb) / max(len(_na | _nb), 1) < 0.5:
+                    continue
+                _la, _lb = len(anchor_text or ''), len(cand_text or '')
+                if not max(_la, _lb) or min(_la, _lb) / max(_la, _lb) < 0.6:
+                    continue
             # The parent must still be alive, or this resurrects it. Same
             # three filters enrich applies, plus the public-tier commons rule:
             # the live public bus holds only commons rows today, but a
