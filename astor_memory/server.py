@@ -5174,17 +5174,29 @@ def create_app(astor_dir: str | None = None) -> Flask:
             # and add bidirectional auto-link edges. Audit-safe (no
             # rewrite of existing facts; only adds edges to provenance
             # graph). Failures never block the write path.
-            try:
-                from .nest.auto_link import auto_link_for_fact as _auto_link
-                _auto_link(
-                    _f_bus, new_fact_id=int(canon_id),
-                    content=f.content, kind=f.kind,
-                    tier=_f_tier, user_id=_f_uid,
-                )
-            except Exception as _auto_link_exc:
-                _safe_stderr_write(
-                    f'[astor.server] auto_link failed (continuing): {_auto_link_exc}\n'
-                )
+            #
+            # v1.17.108 (2026-12-09): OFF by default. The read pipeline
+            # never consumes these edges (read()/read_multi() do not read
+            # parent_fact_ids; multi_hop_bridge computes its own entity
+            # overlap instead), so every write paid embedding + scan cost
+            # for 33k edges nothing reads. Unverified cosine edges are also
+            # worse than no edges (Schema-Mem arXiv 2612.03541 ablation:
+            # F1 42.73 without LLM link verification vs 43.78 with no links
+            # at all). Real provenance (extraction/reflection) is unaffected.
+            # Set ASTOR_AUTO_LINK=1 to re-enable; `am auto-link backfill`
+            # still works for explicit runs.
+            if os.environ.get('ASTOR_AUTO_LINK') == '1':
+                try:
+                    from .nest.auto_link import auto_link_for_fact as _auto_link
+                    _auto_link(
+                        _f_bus, new_fact_id=int(canon_id),
+                        content=f.content, kind=f.kind,
+                        tier=_f_tier, user_id=_f_uid,
+                    )
+                except Exception as _auto_link_exc:
+                    _safe_stderr_write(
+                        f'[astor.server] auto_link failed (continuing): {_auto_link_exc}\n'
+                    )
 
             # v1.16.20 (2026-09-30): ASYNC embedding.
             # If caller set async_embed=True, we already wrote the fact.
