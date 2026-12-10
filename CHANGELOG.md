@@ -1,3 +1,17 @@
+## 1.17.113
+
+### Fixed
+- **`/v1/write` now fills `event_date` from an absolute ISO date in the
+  fact's text.** The column had been 100% NULL in production: the extractor
+  only resolves *relative* phrases ("yesterday"), and only when the caller
+  passes a document timestamp, so the read-path `time_range` filter -- which
+  matches on `event_date` -- had never actually filtered anything. The write
+  path now reads the first absolute `YYYY-MM-DD` off the text and threads it
+  through `insert_candidate` -> candidate metadata -> `promote_candidate`.
+  It never overwrites a date the extractor already produced, a bare year and
+  digit-glued lookalikes are rejected, and the extraction is regex-only
+  (no LLM). `tests/test_event_date_fill.py` pins all six cases.
+
 ## 1.17.112
 
 ### Added
