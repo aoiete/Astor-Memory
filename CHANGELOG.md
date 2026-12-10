@@ -1,3 +1,16 @@
+## 1.17.111
+
+### Changed
+- **Linked expansion is now enabled in this deployment via `$ASTOR_DIR/.env`.**
+  `ASTOR_LINKED_EXPAND=1` there, which `load_env_file()` reads at server
+  start. An env var inherited through a process manager is the fragile way to
+  flip this: the watchdog that respawns astor copies its own environment, so a
+  flag set on the wrong process silently does nothing. The `.env` route is
+  read by the server itself on every start.
+- Documented why the expansion is not trimmed back to `top_k`: the rows are
+  appended below the anchors, so a tail trim would drop exactly the rows the
+  feature exists to add. A caller that slices to `top_k` opts out.
+
 ## 1.17.110
 
 ### Fixed
