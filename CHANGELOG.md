@@ -1,3 +1,22 @@
+## 1.17.112
+
+### Added
+- **Second expansion band, 0.90-0.95 cosine, gated on two free signals.**
+  That band is ~65% "same fact, different wording" and ~35% "same topic,
+  different fact" -- 13 of 20 sampled pairs were the latter, including pairs
+  with OPPOSITE conclusions. A restatement repeats the same numbers and is not
+  wildly shorter than its anchor, so number-overlap >= 0.5 and length ratio
+  >= 0.6 keep 25.9% of the band at roughly twice the precision. No LLM call:
+  verifying the whole band would cost ~11.5M input tokens. Measured on the
+  live bus, number overlap averages 0.571 in the good band vs 0.223 here.
+
+### Fixed
+- **The edge list is no longer sliced to 12 candidates, and candidates are
+  ranked by cosine before the cap is spent.** Nine eval pairs sat in the good
+  0.95-0.98 band yet were never expanded: their anchor carried 6-23 edges and
+  the twin was past the cut. Recall on the 60-pair set went 0.7750/39 back to
+  0.7833/40 while the second band kept its gain (23 -> 32 of 60).
+
 ## 1.17.111
 
 ### Changed
