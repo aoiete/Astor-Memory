@@ -124,3 +124,19 @@ def test_unlinked_fact_expands_to_nothing(scope):
     bus, nest = scope
     anchor = _seed(bus, nest, 'lonely fact', 1.0)
     assert _expand([(('public', None, anchor), 1.0)]) == [anchor]
+
+
+def test_personal_row_in_public_tier_is_not_expanded(scope):
+    """A personal row in the public tier must not ride in on a link.
+
+    The live public bus holds only commons rows today, so this is defence in
+    depth: enrich already filters, but the helper must not depend on that.
+    """
+    bus, nest = scope
+    anchor = _seed(bus, nest, 'anchor fact', 1.0)
+    personal = _seed(bus, nest, 'personal note in public tier', 0.96)
+    _link(bus, anchor, [personal])
+    bus.conn.execute("UPDATE memory_canonical SET visibility = 'personal' WHERE id = ?",
+                     (int(personal),))
+    bus.conn.commit()
+    assert personal not in _expand([(('public', None, anchor), 1.0)])

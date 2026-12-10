@@ -1796,13 +1796,20 @@ def _linked_expand(ranked, max_links=2):
                 continue
             if not (0.95 <= sim < 0.98):
                 continue
-            # the parent must still be alive, or this resurrects it
+            # The parent must still be alive, or this resurrects it. Same
+            # three filters enrich applies, plus the public-tier commons rule:
+            # the live public bus holds only commons rows today, but a
+            # personal row must not ride in on a link because this check is
+            # looser than enrich's.
             try:
-                alive = bus.conn.execute(
+                _alive_sql = (
                     "SELECT 1 FROM memory_canonical WHERE id = ? AND tombstoned = 0 "
                     "AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')) "
-                    "AND (valid_until IS NULL OR valid_until > strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-                    (int(pid),)).fetchone()
+                    "AND (valid_until IS NULL OR valid_until > strftime('%Y-%m-%dT%H:%M:%fZ','now'))"
+                )
+                if tier == 'public':
+                    _alive_sql += " AND visibility = 'commons'"
+                alive = bus.conn.execute(_alive_sql, (int(pid),)).fetchone()
             except Exception:
                 alive = None
             if not alive:
