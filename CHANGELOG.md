@@ -1,3 +1,20 @@
+## 1.17.108
+
+### Changed
+- **Write-path auto-link is off by default.** Every write paid an embedding
+  plus a similarity scan to add provenance edges that the read pipeline never
+  consumes: `read()` and `read_multi()` do not read `parent_fact_ids`, and
+  `multi_hop_bridge` computes its own entity overlap instead. On the live
+  admin bus that was 4,041 rows / 33,278 edges written and never read.
+  Unverified cosine edges are also worse than no edges at all (Schema-Mem,
+  arXiv 2612.03541: F1 42.73 without LLM link verification vs 43.78 with no
+  links). Set `ASTOR_AUTO_LINK=1` to re-enable; `am auto-link backfill` and
+  the module itself are unchanged. Real provenance (extraction / reflection)
+  is unaffected.
+- **Deduplicated 26 near-identical facts** in the admin bus. Each tombstoned
+  row was fully covered by its retained twin (punctuation / whitespace
+  variants only); 89 further candidates carried unique detail and were kept.
+
 ## 1.17.107
 
 ### Fixed
