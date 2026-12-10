@@ -1869,6 +1869,9 @@ def _linked_expand(ranked, max_links=2):
 
 
 
+# v1.17.113: first absolute ISO date in a fact's text -> event_date.
+_re_iso_date = re.compile(r'(?<!\d)((?:19|20)\d{2}-\d{2}-\d{2})(?!\d)')
+
 def create_app(astor_dir: str | None = None) -> Flask:
     """Create Flask app. astor_dir override for tests."""
     app = Flask(__name__)
@@ -5126,6 +5129,28 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 _f_bus, _f_event, _f_lex, _f_uid = _private_target()
                 _f_tier = 'private'
                 _routed_private_count += 1
+            # v1.17.113: fill event_date from an absolute ISO date in the text.
+            # The column is 100% NULL in production: the extractor only resolves
+            # RELATIVE phrases ("yesterday") and only when the caller passes
+            # doc_timestamp, so time_range filtering (which matches on
+            # event_date) has never filtered anything. It has to be set HERE,
+            # before insert_candidate: promote_candidate reads the date off the
+            # candidate's metadata, not off the canonical row. Only fills a
+            # date the extractor left empty; never overwrites one.
+            try:
+                _ed_m = _re_iso_date.search(f.content or '')
+                _prev_date = getattr(f, 'event_date', None)
+                _prev_prec = getattr(f, 'event_date_precision', None)
+                if _prev_date:
+                    _ed_val = _prev_date
+                    _ed_prec = _prev_prec or 'day'
+                elif _ed_m:
+                    _ed_val = _ed_m.group(1)
+                    _ed_prec = 'day'
+                else:
+                    _ed_val, _ed_prec = None, 'none'
+            except Exception:
+                _ed_val, _ed_prec = None, 'none'
             cand_id = _f_bus.insert_candidate(
                 event_id=_f_event,
                 namespace=_resolve_namespace(
@@ -5155,6 +5180,10 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 # Thread entities from AstorFact → insert_candidate → metadata
                 # → promote_candidate → memory_canonical.entities_json.
                 entities=getattr(f, 'entities', None),
+                # v1.17.113: absolute ISO date extracted above (or from the
+                # extractor, if it produced one).
+                event_date=_ed_val,
+                event_date_precision=_ed_prec,
             )
             # v1.16.92: evidence-gated scope. 显式传了 scope 就尊重调用方;
             # 否则按证据分级 (nest/scope_policy.py) —— 门槛最低的一层落
