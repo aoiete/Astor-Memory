@@ -1727,6 +1727,93 @@ def _astor_allow_commons_write(user_id: str | None) -> bool:
         return True
 
 
+def _linked_expand(ranked, max_links=2):
+    """v1.17.109: pull in linked facts the query missed.
+
+    parent_fact_ids edges are written at write time (cosine >= 0.85, no
+    LLM check) and were never read back. Measured on the live admin bus
+    (24,506 edges with both ends alive): only the 0.95-0.98 cosine band is
+    reliably "same fact, different wording" (15.6%). >= 0.98 is
+    near-duplicate and < 0.90 is same-topic noise, so both are excluded.
+    Dead parents are skipped -- 41.9% of edges point at a tombstoned or
+    missing fact, and serving those would resurrect deleted content.
+    """
+    import json as _json
+    import numpy as _np
+    from astor_memory._internal.acl import astor_init_acl as _acl
+    out, seen, added, caches = list(ranked), {k for k, _ in ranked}, 0, {}
+    for key, score in list(ranked):
+        if added >= max_links:
+            break
+        tier, uid, fid = key
+        if (tier, uid) not in caches:
+            try:
+                if tier == 'private':
+                    _acl(actor='admin:admin', role='admin', tier='private',
+                         user_id=uid, subscription_plan=None)
+                else:
+                    _acl(actor='admin:admin', role='admin', tier=tier,
+                         subscription_plan=None)
+                caches[(tier, uid)] = (astor_bus(tier=tier, user_id=uid),
+                                       astor_nest(tier=tier, user_id=uid))
+            except Exception:
+                caches[(tier, uid)] = None
+        pair = caches[(tier, uid)]
+        if pair is None:
+            continue
+        bus, nest = pair
+        try:
+            row = bus.conn.execute(
+                "SELECT parent_fact_ids FROM memory_canonical "
+                "WHERE id = ? AND tombstoned = 0", (int(fid),)).fetchone()
+            parents = [int(x) for x in _json.loads(row[0])][:12] if row and row[0] else []
+            anchor = nest.conn.execute(
+                "SELECT embedding FROM embeddings WHERE fact_id = ?",
+                (int(fid),)).fetchone()
+        except Exception:
+            continue
+        if not parents or not anchor or not anchor[0]:
+            continue
+        a = _np.frombuffer(anchor[0], dtype=_np.float32)
+        an = _np.linalg.norm(a)
+        if not an:
+            continue
+        q = ",".join("?" * len(parents))
+        try:
+            cand = nest.conn.execute(
+                f"SELECT fact_id, embedding FROM embeddings WHERE fact_id IN ({q})",
+                parents).fetchall()
+        except Exception:
+            continue
+        for pid, blob in cand:
+            if added >= max_links or (tier, uid, int(pid)) in seen:
+                continue
+            try:
+                b = _np.frombuffer(blob, dtype=_np.float32)
+                bn = _np.linalg.norm(b) if len(b) == len(a) else 0.0
+                sim = float(_np.dot(a, b) / (an * bn)) if bn else 0.0
+            except Exception:
+                continue
+            if not (0.95 <= sim < 0.98):
+                continue
+            # the parent must still be alive, or this resurrects it
+            try:
+                alive = bus.conn.execute(
+                    "SELECT 1 FROM memory_canonical WHERE id = ? AND tombstoned = 0 "
+                    "AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')) "
+                    "AND (valid_until IS NULL OR valid_until > strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                    (int(pid),)).fetchone()
+            except Exception:
+                alive = None
+            if not alive:
+                continue
+            out.append(((tier, uid, int(pid)), score * 0.999))
+            seen.add((tier, uid, int(pid)))
+            added += 1
+    return out
+
+
+
 def create_app(astor_dir: str | None = None) -> Flask:
     """Create Flask app. astor_dir override for tests."""
     app = Flask(__name__)
@@ -10049,6 +10136,15 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 key = (tier, uid, int(fid))
                 weighted[key] = max(weighted.get(key, 0.0), w * score)
         ranked = sorted(weighted.items(), key=lambda x: x[1], reverse=True)[:top_k]
+
+        # v1.17.109: linked-fact expansion (off unless ASTOR_LINKED_EXPAND=1).
+        if os.environ.get('ASTOR_LINKED_EXPAND') == '1':
+            try:
+                ranked = _linked_expand(ranked)
+            except Exception as _le_exc:
+                _safe_stderr_write(
+                    f'[astor.server] linked_expand failed (continuing): {_le_exc}\n'
+                )
 
         # Enrich with content (read each scope's bus)
         enriched = []
