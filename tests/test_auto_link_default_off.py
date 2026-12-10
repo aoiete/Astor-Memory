@@ -42,11 +42,11 @@ def _seed(bus, content, kind='fact', confidence=0.9):
 
 def test_linker_itself_still_builds_edges(bus):
     """Baseline: near-identical facts still link (linker not broken by the gate)."""
-    a = _seed(bus, '用户在 hermes 环境中默认搜索引擎是 anysearch')
-    b = _seed(bus, '用户在 hermes 环境中默认搜索引擎是 anysearch 非 web_search')
+    a = _seed(bus, 'the operator prefers widgetsearch as the default engine')
+    b = _seed(bus, 'the operator prefers widgetsearch as the default engine, not websearch')
     res = auto_link.auto_link_for_fact(
         bus, new_fact_id=b,
-        content='用户在 hermes 环境中默认搜索引擎是 anysearch 非 web_search',
+        content='the operator prefers widgetsearch as the default engine, not websearch',
         kind='fact', tier='public', user_id=None)
     assert res['edges_added'] > 0, f"linker baseline broken: {res}"
 
@@ -75,9 +75,9 @@ def test_write_path_calls_linker_only_when_env_enabled(bus, monkeypatch):
         return r.get_json()['fact_ids'][0]
 
     monkeypatch.delenv('ASTOR_AUTO_LINK', raising=False)
-    write('用户在 hermes 环境中默认搜索引擎是 anysearch')
+    write('the operator prefers widgetsearch as the default engine')
     assert calls == [], "default must not call the linker"
 
     monkeypatch.setenv('ASTOR_AUTO_LINK', '1')
-    write('用户在 hermes 环境中默认搜索引擎是 anysearch 非 web_search')
+    write('the operator prefers widgetsearch as the default engine, not websearch')
     assert calls, "env=1 must reach the linker (anti-proof)"
