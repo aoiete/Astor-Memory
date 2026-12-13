@@ -1069,8 +1069,14 @@ def _rc_should_recall(query: str, body: dict) -> tuple[bool, str]:
     if not query or not query.strip():
         return False, 'empty_query'
     q = query.strip()
-    if len(q) < 4:
+    if len(q) < 2:
         return False, 'too_short'
+    # v1.17.115: lowered the minimum from 4 to 2 chars. The original 4-char
+    # floor was tuned for English; every 2-character Chinese word
+    # (教训 / 告警 / 持仓 / 失败) was silently dropped before the index,
+    # so the recall controller never ran for them. The _GREETINGS set
+    # below already catches the common 2-char Chinese acks, so no
+    # regression is introduced by letting them through the length gate.
     # common greetings/acknowledgments
     _GREETINGS = {'hi', 'hey', 'hello', 'ok', 'okay', 'yes', 'no', 'thanks', 'thank you',
                   'thx', 'ty', '哈哈', '好的', '好', '嗯', '是', '不是', '再见', 'bye',
@@ -5068,6 +5074,10 @@ def create_app(astor_dir: str | None = None) -> Flask:
 
         # 3. Insert candidates + promote (which auto-stores embeddings via nest)
         fact_ids = []
+        # v1.17.115: (tier, user, fact_id) namespaces of the facts THIS
+        # write produced — fact ids are per-database, so a bare int set
+        # collides across DBs (public fid 1 != alice-private fid 1).
+        _written_fact_namespaces: list[tuple] = []
         facts_entities: list[list[dict]] = []
         _ep_ids_for_link: list[int] = []
         _async_embed_count = 0
@@ -5255,6 +5265,11 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 visibility=getattr(f, 'visibility', 'personal'),
             )
             fact_ids.append(canon_id)
+            _written_fact_namespaces.append((
+                _f_tier,
+                None if _f_tier in ('public', 'source') else (_f_uid or user),
+                canon_id,
+            ))
             # v1.17.97 (2026-11-26): record the SOURCE turn as an episode.
             #
             # The episodes table (v1.16.12, M-flow L0) was shipped with a
@@ -5722,6 +5737,52 @@ def create_app(astor_dir: str | None = None) -> Flask:
             except Exception as _ep_link_exc:
                 _safe_stderr_write(f'[astor.server] episode link failed (non-fatal): {type(_ep_link_exc).__name__}: {_ep_link_exc}\n')
 
+        # v1.17.115: write-path related_lessons (echoes fact 8212).
+        # Surface the 2 semantically closest active lesson/failure_pattern
+        # rows to the written text, so the writer sees "have I hit this
+        # failure before" at write time — a server-side guarantee instead of
+        # agent self-discipline. One warm embed call + cached nest search
+        # (~ms); tier routing reuses _meta_recall_tiers, so the same ACL
+        # rule the read path enforces decides which tiers contribute.
+        # Additive response field; any failure degrades to an empty list.
+        _related_lessons = []
+        try:
+            from .nest.embeddings import astor_get_embedding_model
+            from .nest.vector_store import astor_nest
+            _rl_qemb = list(astor_get_embedding_model().embed([str(text or '')]))[0]
+            # Namespace-aware exclusion: fact ids are per-database, so a
+            # bare int set collides across DBs (public fid 1 != alice's
+            # private fid 1). Keys are (tier, user, fid) — the same
+            # (tier, user) pairing _meta_recall_tiers yields below.
+            _rl_seen = set(_written_fact_namespaces)
+            # mirrored_fact_ids live in the source tier (see the mirror
+            # block above) — exclude them there when source contributes.
+            _rl_seen.update(('source', None, int(m)) for m in mirrored_fact_ids)
+            _rl_cands = []
+            for _rl_t, _rl_u in _meta_recall_tiers(tier, user):
+                _rl_hits = astor_nest(tier=_rl_t, user_id=_rl_u).search(_rl_qemb, limit=40) or []
+                _rl_bus = astor_bus(tier=_rl_t, user_id=_rl_u)
+                for _rl_fid, _rl_sim in _rl_hits:
+                    _rl_fid = int(_rl_fid)
+                    if (_rl_t, _rl_u, _rl_fid) in _rl_seen:
+                        continue
+                    _rl_row = _rl_bus.conn.execute(
+                        "SELECT content, kind FROM memory_canonical "
+                        "WHERE id=? AND tombstoned=0",
+                        (_rl_fid,)).fetchone()
+                    if _rl_row and _rl_row[1] in ('lesson', 'failure_pattern'):
+                        _rl_cands.append({
+                            'fact_id': _rl_fid,
+                            'content': (_rl_row[0] or '')[:300],
+                            'kind': _rl_row[1],
+                            'similarity': round(float(_rl_sim), 3),
+                            'tier': _rl_t,
+                        })
+            _related_lessons = sorted(_rl_cands, key=lambda r: r['similarity'], reverse=True)[:2]
+        except Exception as _rl_exc:
+            _safe_stderr_write(f'[astor.server] related_lessons failed (non-fatal): {_rl_exc}\n')
+            _related_lessons = []
+
         resp_body = {
             'event_id': event_id,
             'fact_ids': fact_ids,
@@ -5761,6 +5822,12 @@ def create_app(astor_dir: str | None = None) -> Flask:
             # visibility_report shows what visibility each fact was classified
             # to (commons/personal) and why (kind / hint / admin toggle).
             'visibility_report': body.get('_visibility_report') or {},
+            # v1.17.115: write-path related_lessons — the 2 closest active
+            # lesson/failure_pattern rows to the written text, similarity-
+            # ranked. Empty list = no match or vector stack unavailable
+            # (non-fatal). Caller may surface or ignore; it never affects
+            # the write itself.
+            'related_lessons': _related_lessons,
             # v1.17.15: how many facts were routed out of the requested
             # tier because they are personal. `tier` above is what the
             # caller asked for; this is where the personal ones actually
@@ -5834,16 +5901,20 @@ def create_app(astor_dir: str | None = None) -> Flask:
         Pure SQL: lexical LIKE on content, ordered by importance DESC.
         Skips the slow nest embed (we want sub-100ms latency, not full hybrid).
         """
-        if not query or len(query.strip()) < 3:
+        if not query or len(query.strip()) < 2:
             return []
         try:
             # Build a simple LIKE pattern from query keywords (no Chinese token split
             # needed; LIKE is case-insensitive on the column default). Use first 6
             # words as a coarse filter to avoid full-table scans.
-            words = [w.strip() for w in query.split() if len(w.strip()) >= 3][:6]
+            # v1.17.115: >= 2 (was >= 3) so 2-char Chinese words survive;
+            # OR (was AND) so a multi-word query doesn't require every word
+            # to be inside one fact. LIMIT 2 + importance DESC keeps the
+            # result set tight regardless of how many rows the OR scans.
+            words = [w.strip() for w in query.split() if len(w.strip()) >= 2][:6]
             if not words:
                 return []
-            like_clauses = ' AND '.join(['content LIKE ?' for _ in words])
+            like_clauses = ' OR '.join(['content LIKE ?' for _ in words])
             like_params = [f'%{w}%' for w in words]
 
             # Tier routing:
@@ -5905,13 +5976,14 @@ def create_app(astor_dir: str | None = None) -> Flask:
         on a shared LIMIT 2 would risk getting crowded out by success/
         failure pattern noise.
         """
-        if not query or len(query.strip()) < 3:
+        if not query or len(query.strip()) < 2:
             return []
         try:
-            words = [w.strip() for w in query.split() if len(w.strip()) >= 3][:6]
+            # v1.17.115: same >= 2 + OR fix as _meta_recall_patterns.
+            words = [w.strip() for w in query.split() if len(w.strip()) >= 2][:6]
             if not words:
                 return []
-            like_clauses = ' AND '.join(['content LIKE ?' for _ in words])
+            like_clauses = ' OR '.join(['content LIKE ?' for _ in words])
             like_params = [f'%{w}%' for w in words]
 
             # Same tier routing as _meta_recall_patterns.
@@ -6141,7 +6213,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
         Pure SQL via json_each + lexical LIKE on memory_canonical.kind=
         'mental_model' rows. Same tier routing as _meta_recall_patterns.
         """
-        if not query or len(query.strip()) < 3:
+        if not query or len(query.strip()) < 2:
             return []
         try:
             from .nest.mental_models import _parse_mm_content
@@ -6149,7 +6221,8 @@ def create_app(astor_dir: str | None = None) -> Flask:
             words = [w.strip() for w in query.split() if len(w.strip()) >= 2][:8]
             if not words:
                 return []
-            like_clauses = ' AND '.join(['content LIKE ?' for _ in words])
+            # v1.17.115: OR (was AND) — same rationale as _meta_recall_patterns.
+            like_clauses = ' OR '.join(['content LIKE ?' for _ in words])
             like_params = [f'%{w}%' for w in words]
             tiers_to_query = _meta_recall_tiers(tier, user)
             results = []
@@ -6198,6 +6271,65 @@ def create_app(astor_dir: str | None = None) -> Flask:
             _safe_stderr_write(f'[astor.server] mental-model auto-recall failed (non-fatal): {exc}\n')
             return []
 
+    # v1.17.115: vector-trigger SHADOW mode — calibration without behavior.
+    # The read-path vector trigger was rolled back this session because an
+    # absolute cosine threshold could not separate MUST from NOT queries
+    # (measured: MUST top-1 0.849-0.896, NOT top-1 0.855-0.868 — the
+    # ranges overlap, so 0.55/0.70/anything fires false positives like
+    # '天气怎么样'→0.857). What the lexical path already covers is not the
+    # gap; the gap is non-lexical queries ('place_order 下单前要做什么'
+    # → 0.890 top-1, lexical hit 0). So shadow logging fires ONLY when
+    # every lexical channel returned nothing, and records what the vector
+    # top-1 would have scored. Nothing is injected.
+    #
+    # Output: <ASTOR_DIR>/logs/vector_trigger_shadow.jsonl, one record per
+    # (query, user) per 30 min, rotated at 5 MB (one .1 backup). Any
+    # failure here is swallowed — shadow mode must never touch behavior.
+    _vect_shadow_log_ts: dict = {}
+
+    def _vect_shadow_log(query, user, tier):
+        try:
+            import time as _ts
+            import json as _json
+            import pathlib as _pl
+            q = str(query or '').strip()
+            if len(q) < 2:
+                return
+            key = (q[:200], str(user))
+            now = _ts.time()
+            last = _vect_shadow_log_ts.get(key)
+            if last is not None and now - last < 1800:
+                return
+            from .nest.embeddings import astor_get_embedding_model
+            from .nest.vector_store import astor_nest
+            emb = list(astor_get_embedding_model().embed([q]))[0]
+            tops = []
+            for _t, _u in _meta_recall_tiers(tier, user):
+                for _fid, _sim in (astor_nest(tier=_t, user_id=_u).search(emb, limit=3) or []):
+                    tops.append({'tier': _t, 'fact_id': int(_fid),
+                                 'sim': round(float(_sim), 3)})
+            tops.sort(key=lambda r: -r['sim'])
+            top1 = tops[0]['sim'] if tops else 0.0
+            rec = {
+                'ts': _ts.strftime('%Y-%m-%dT%H:%M:%SZ', _ts.gmtime(now)),
+                'q': q[:200], 'user': user, 'tier': tier,
+                'top1': top1, 'tops': tops[:3],
+                'would_fire_085': top1 >= 0.85,
+                'would_fire_088': top1 >= 0.88,
+                'would_fire_090': top1 >= 0.90,
+            }
+            base = os.environ.get('ASTOR_DIR') or str(_pl.Path.home() / '.astor')
+            logdir = _pl.Path(base) / 'logs'
+            logdir.mkdir(parents=True, exist_ok=True)
+            p = logdir / 'vector_trigger_shadow.jsonl'
+            if p.exists() and p.stat().st_size > 5_000_000:
+                p.replace(logdir / 'vector_trigger_shadow.jsonl.1')
+            with open(p, 'a', encoding='utf-8') as f:
+                f.write(_json.dumps(rec, ensure_ascii=False) + '\n')
+            _vect_shadow_log_ts[key] = now
+        except Exception as _vs_exc:
+            _safe_stderr_write(f'[astor.server] vector-shadow-log failed (non-fatal): {_vs_exc}\n')
+
     def _meta_recall_knowledge_pages(query: str, user: str, tier: str) -> list:
         """v1.15.43: Hindsight-style knowledge_page recall augmentation.
 
@@ -6208,14 +6340,15 @@ def create_app(astor_dir: str | None = None) -> Flask:
         Pure SQL LIKE on memory_canonical.kind='knowledge_page' rows. Same
         tier routing as _meta_recall_mental_models.
         """
-        if not query or len(query.strip()) < 3:
+        if not query or len(query.strip()) < 2:
             return []
         try:
             # Tokenize query (>=2 chars, max 8 words).
             words = [w.strip() for w in query.split() if len(w.strip()) >= 2][:8]
             if not words:
                 return []
-            like_clauses = ' AND '.join(['content LIKE ?' for _ in words])
+            # v1.17.115: OR (was AND) — same rationale as _meta_recall_patterns.
+            like_clauses = ' OR '.join(['content LIKE ?' for _ in words])
             like_params = [f'%{w}%' for w in words]
             tiers_to_query = _meta_recall_tiers(tier, user)
             results = []
@@ -6517,6 +6650,12 @@ def create_app(astor_dir: str | None = None) -> Flask:
                                        'elapsed_ms': 0},
                 # v1.16.54 Ship P1: surface routing decision from cache hit too.
                 'routing_decision': _rd_to_dict(_routing_decision),
+                # v1.17.114: a cache hit used to omit `intent`, so a caller
+                # polling the same query saw it on the first response and
+                # lose it on the next six (60s LRU). `intent` is already in
+                # the cache key, so the cached answer was classified with
+                # the same value -- only the field was dropped on the way out.
+                'intent': _intent,
             })
         # Mutate body copy so downstream conditional logic can branch on strategy.
         body_for_strategy = dict(body)
@@ -8417,6 +8556,28 @@ def create_app(astor_dir: str | None = None) -> Flask:
         except Exception as _mm_exc:
             _safe_stderr_write(f'[astor.server] mental-model recall failed (non-fatal): {_mm_exc}\n')
             _meta_recall_stats['errors'] += 1
+        # v1.17.115: vector-trigger SHADOW mode (calibration only).
+        # Fires only when all three lexical channels (trigger-aware,
+        # patterns, lessons) returned nothing — the only case where the
+        # rolled-back vector trigger could add value. Placed OUTSIDE the
+        # consult gate on purpose: the runtime runs reactive consult
+        # (ASTOR_CONSULT_DEFAULT_ON off), so gating the shadow on consult
+        # would only log forced probes — shadow must see real traffic.
+        # Pure logging to <ASTOR_DIR>/logs/vector_trigger_shadow.jsonl;
+        # zero effect on `enriched`. No behavior change: vector injection
+        # stays rolled back until the logged distribution proves a
+        # threshold separates MUST from NOT.
+        try:
+            if not (
+                locals().get('_trigger')
+                or locals().get('_meta')
+                or locals().get('_lessons')
+            ):
+                _vect_shadow_log(
+                    query, body.get('user') or body.get('user_id'), tier,
+                )
+        except Exception:
+            pass
         # v1.15.43 (Ship P3.1 knowledge_page recall):
         try:
             _kp = _meta_recall_knowledge_pages(query, body.get('user') or body.get('user_id'), tier)
@@ -9805,7 +9966,8 @@ def create_app(astor_dir: str | None = None) -> Flask:
             # _meta_recall_lessons, which are nested inside read() and not
             # callable from a sibling endpoint).
             from .bus import astor_bus
-            _words = [w.strip() for w in query.split() if len(w.strip()) >= 3][:6]
+            # v1.17.115: >= 2 + OR, same fix as _meta_recall_patterns.
+            _words = [w.strip() for w in query.split() if len(w.strip()) >= 2][:6]
             patterns = []
             lessons = []
             # v1.16.x patch: hoist experience_hits init out of the if-block so
@@ -9814,7 +9976,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
             # for short queries like "A" / "优" (1-2 chars).
             experience_hits = []
             if _words:
-                _like_clauses = ' AND '.join(['content LIKE ?' for _ in _words])
+                _like_clauses = ' OR '.join(['content LIKE ?' for _ in _words])
                 _like_params = [f'%{w}%' for w in _words]
                 _tiers_to_query = _meta_recall_tiers(tier, user)
                 # Patterns (success + failure) — fetch with LIMIT 4 so split gives
