@@ -1,3 +1,32 @@
+## 1.17.115
+
+### Added
+- **Write-path `related_lessons`: `/v1/write` responses now carry the 2
+  semantically closest active `lesson`/`failure_pattern` rows to the
+  written text.** Surface "have I hit this failure before" at write time —
+  a server-side guarantee instead of agent self-discipline (echoes fact
+  8212). One warm embed call + cached nest search; tier routing reuses
+  `_meta_recall_tiers`, so the same ACL rule the read path enforces decides
+  which tiers contribute. Additive field; any failure degrades to an empty
+  list and never affects the write itself. Written-fact exclusion keys are
+  `(tier, user, fact_id)` namespaces — fact ids are per-database, and a
+  bare int set collides across DBs (public fid 1 vs alice-private fid 1).
+- **Vector-trigger SHADOW mode on `/v1/read`.** The rolled-back read-path
+  vector trigger stays rolled back — absolute cosine cannot separate MUST
+  from NOT (measured top-1 overlap 0.849–0.896 vs 0.855–0.868) — but the
+  gap case (all three lexical channels empty) now logs top-1 similarity
+  and would-fire flags at 0.85/0.88/0.90 to
+  `<ASTOR_DIR>/logs/vector_trigger_shadow.jsonl` (30-min per-query dedup,
+  5 MB rotation). Placed OUTSIDE the consult gate so reactive-mode
+  deployments still record real traffic. Zero behavior change: nothing is
+  injected; calibrate on the logged distribution before re-enabling.
+
+### Fixed
+- Read-path meta-recall for 2-char Chinese queries (`教训`, `告警`,
+  `失败`, `持仓`): the query min-length gate dropped them as `too_short`
+  (`len < 4` → `len < 2`), and all five meta-recall word filters were
+  unified (`>=3` → `>=2`, `AND` → `OR`). Production MUST-recall 1/6 → 5/6.
+
 ## 1.17.113
 
 ### Fixed
