@@ -237,7 +237,8 @@ class ServerIntegrationTests(unittest.TestCase):
         for res in r['results']:
             self.assertIn('score_kind', res)
             self.assertIn(res['score_kind'],
-                          ('hybrid', 'session_neighbor', 'grep_verify'))
+                          ('hybrid', 'session_neighbor', 'grep_verify',
+                           'injected'))
 
     def test_pure_vector_when_hybrid_false(self):
         # v1.16.x: same LRU-bypass as above.
@@ -247,7 +248,8 @@ class ServerIntegrationTests(unittest.TestCase):
                                     'hybrid': False})
         for res in r['results']:
             self.assertIn(res['score_kind'],
-                          ('cosine', 'session_neighbor', 'grep_verify'))
+                          ('cosine', 'session_neighbor', 'grep_verify',
+                           'injected'))
 
     def test_lex_stats_endpoint(self):
         r = self._get('/v1/lex/stats')

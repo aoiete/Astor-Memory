@@ -101,7 +101,8 @@ class HermesAdapterToolTest(unittest.TestCase):
             self.assertGreater(result['count'], 0)
             for r in result['results']:
                 self.assertIn('score_kind', r)
-                self.assertIn(r['score_kind'], ('hybrid', 'cosine', 'session_neighbor'))
+                self.assertIn(r['score_kind'],
+                              ('hybrid', 'cosine', 'session_neighbor', 'injected'))
         finally:
             # /v1/forget is BM25-only and the lexical index lags the
             # canonical write, so retry: a forget that finds nothing
@@ -123,7 +124,8 @@ class HermesAdapterToolTest(unittest.TestCase):
                              'top_k': 3, 'hybrid': False},
         ))
         for r in result['results']:
-            self.assertIn(r['score_kind'], ('cosine', 'session_neighbor', 'grep_verify'))
+            self.assertIn(r['score_kind'],
+                          ('cosine', 'session_neighbor', 'grep_verify', 'injected'))
 
     def test_recall_cross_tier(self):
         """cross_tier=True with user_id='admin' should search public +

@@ -5953,6 +5953,14 @@ def create_app(astor_dir: str | None = None) -> Flask:
                             # constant. See _injection_similarity.
                             'similarity': _injection_similarity(query, row[1] or ''),
                             'hit_source': 'meta-recall',
+                            # v1.17.116: injections never carried
+                            # score_kind, so every /v1/read that hit
+                            # an injection channel returned rows the
+                            # caller could not classify. 'injected'
+                            # = similarity came from
+                            # _injection_similarity (word overlap),
+                            # not cosine or hybrid.
+                            'score_kind': 'injected',
                         })
                 except Exception as inner_exc:
                     _safe_stderr_write(f'[astor.server] meta-recall tier={t} err={inner_exc}\n')
@@ -6018,6 +6026,14 @@ def create_app(astor_dir: str | None = None) -> Flask:
                             # constant. See _injection_similarity.
                             'similarity': _injection_similarity(query, row[1] or ''),
                             'hit_source': 'meta-recall-lessons',
+                            # v1.17.116: injections never carried
+                            # score_kind, so every /v1/read that hit
+                            # an injection channel returned rows the
+                            # caller could not classify. 'injected'
+                            # = similarity came from
+                            # _injection_similarity (word overlap),
+                            # not cosine or hybrid.
+                            'score_kind': 'injected',
                         })
                 except Exception as inner_exc:
                     _safe_stderr_write(f'[astor.server] meta-recall-lessons tier={t} err={inner_exc}\n')
@@ -6155,6 +6171,14 @@ def create_app(astor_dir: str | None = None) -> Flask:
             'meta_tier': 'source',
             'similarity': 1.0,
             'hit_source': 'trigger-aware',
+                            # v1.17.116: injections never carried
+                            # score_kind, so every /v1/read that hit
+                            # an injection channel returned rows the
+                            # caller could not classify. 'injected'
+                            # = similarity came from
+                            # _injection_similarity (word overlap),
+                            # not cosine or hybrid.
+                            'score_kind': 'injected',
             'cold_start': True,
         }]
         try:
@@ -6194,6 +6218,14 @@ def create_app(astor_dir: str | None = None) -> Flask:
                             # constant. See _injection_similarity.
                             'similarity': _injection_similarity(query, row[1] or ''),
                             'hit_source': 'trigger-aware-boost',
+                            # v1.17.116: injections never carried
+                            # score_kind, so every /v1/read that hit
+                            # an injection channel returned rows the
+                            # caller could not classify. 'injected'
+                            # = similarity came from
+                            # _injection_similarity (word overlap),
+                            # not cosine or hybrid.
+                            'score_kind': 'injected',
                         })
                 except Exception as inner_exc:
                     _safe_stderr_write(f'[astor.server] trigger-aware tier={t} err={inner_exc}\n')
@@ -6262,6 +6294,14 @@ def create_app(astor_dir: str | None = None) -> Flask:
                             # constant. See _injection_similarity.
                             'similarity': _injection_similarity(query, formatted),
                             'hit_source': 'mental-model-auto',
+                            # v1.17.116: injections never carried
+                            # score_kind, so every /v1/read that hit
+                            # an injection channel returned rows the
+                            # caller could not classify. 'injected'
+                            # = similarity came from
+                            # _injection_similarity (word overlap),
+                            # not cosine or hybrid.
+                            'score_kind': 'injected',
                         })
                 except Exception as inner_exc:
                     _safe_stderr_write(f'[astor.server] mental-model recall tier={t} err={inner_exc}\n')
@@ -6404,6 +6444,14 @@ def create_app(astor_dir: str | None = None) -> Flask:
                             # constant. See _injection_similarity.
                             'similarity': _injection_similarity(query, formatted),
                             'hit_source': 'knowledge-page-auto',
+                            # v1.17.116: injections never carried
+                            # score_kind, so every /v1/read that hit
+                            # an injection channel returned rows the
+                            # caller could not classify. 'injected'
+                            # = similarity came from
+                            # _injection_similarity (word overlap),
+                            # not cosine or hybrid.
+                            'score_kind': 'injected',
                         })
                 except Exception as inner_exc:
                     _safe_stderr_write(f'[astor.server] kp recall tier={t} err={inner_exc}\n')
@@ -8650,8 +8698,15 @@ def create_app(astor_dir: str | None = None) -> Flask:
                     _dedup[('__raw__', id(_r))] = _r
                     continue
                 _prev = _dedup.get(_fid)
-                if _prev is None or (not _prev.get('score_kind')
-                                     and _r.get('score_kind')):
+                # v1.17.116: injections now carry score_kind='injected', so
+                # "has a score_kind" no longer means "was really scored".
+                # Rank instead: scored > injected > no score_kind at all.
+                def _rk(_row):
+                    _sk = _row.get('score_kind')
+                    if not _sk:
+                        return 0
+                    return 1 if _sk == 'injected' else 2
+                if _prev is None or _rk(_r) > _rk(_prev):
                     _dedup[_fid] = _r
             enriched = list(_dedup.values())
 

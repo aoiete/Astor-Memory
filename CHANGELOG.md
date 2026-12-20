@@ -14,6 +14,22 @@
 - Docs updated (EN + zh-CN): `docs/peer-network.md` and its Chinese version
   drop the "may not be registered" TODO and record the breaking change.
 
+### Fixed
+- **Injection channels never set `score_kind`.** The auto-injection channels
+  (meta-recall, meta-recall-lessons, trigger-aware, trigger-aware-boost,
+  mental-model-auto, knowledge-page-auto) stamped `hit_source` and a
+  `similarity` from `_injection_similarity` but no `score_kind`, so any
+  `/v1/read` that hit one returned rows a caller could not classify. Four
+  tests asserting every result carries `score_kind` had been failing since
+  the channels were added. Injected rows now report `score_kind: 'injected'`
+  — the similarity there is word overlap, not cosine or hybrid, and the value
+  says so instead of leaving the field absent.
+- **Recall dedup tie-break changed with it.** Dedup preferred the row that
+  *had* a `score_kind` over one that did not, which was how a really-scored
+  row beat an injected one for the same `fact_id`. Once injections carry the
+  field that test no longer distinguishes them, so the tie-break now ranks
+  scored > injected > absent explicitly.
+
 ### Docs
 - API reference now covers all 124 routes in `astor_memory/server.py`
   (previously 22), including the write-path `related_lessons` and read-path
