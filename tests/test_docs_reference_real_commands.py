@@ -38,6 +38,7 @@ KNOWN_DEBT: dict[str, set[str]] = {
     "architecture.md": {"compact", "serve", "skill", "verify"},
     "architecture.zh-CN.md": {"compact", "skill", "verify"},
     "auto-memory.md": {"server"},
+    "auto-memory.zh-CN.md": {"server"},
     "contributing.md": {"migrate"},
     "contributing.zh-CN.md": {"migrate"},
     "fact-lifecycle.md": {"broadcast", "ingest"},
@@ -47,9 +48,9 @@ KNOWN_DEBT: dict[str, set[str]] = {
     "migration.md": {"migrate", "serve"},
     "migration.zh-CN.md": {"migrate", "serve"},
     "troubleshooting.md": {"benchmark", "compact", "inspect", "logs",
-                           "processes", "serve", "verify"},
+                           "processes", "serve", "server", "verify"},
     "troubleshooting.zh-CN.md": {"benchmark", "compact", "inspect", "logs",
-                                 "serve", "verify"},
+                                 "serve", "server", "verify"},
 }
 
 

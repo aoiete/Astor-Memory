@@ -131,7 +131,8 @@ cp -f /d/ai/astor-memory/astor_memory/hermes_adapter.py \
       "<ASTOR_RUNTIME_DIR>/astor_memory/hermes_adapter.py"
 
 find "<ASTOR_RUNTIME_DIR>/astor_memory" -name __pycache__ -type d -exec rm -rf {} +
-am server stop && am server start
+# 重启 server（不存在 `am server` 子命令）
+python -m astor_memory.server --port 7803
 ```
 
 验证：
