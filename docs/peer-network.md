@@ -191,7 +191,7 @@ Response:
 |---|---|---|
 | List friends (with trust + allow_search flag) | `GET /v1/peer/list?kind=&min_trust=` | `am peer friend list` |
 | Add friend (trust, endpoint, pubkey, alias) | `POST /v1/peer/add` | `am peer friend add` |
-| Update trust | `POST /v1/peer/<pid>/trust` | `am peer friend update-trust` |
+| Update trust | `POST /v1/peer/<pid>/trust` | `am peer trust <peer_id> <score>` |
 | Opt in: allow my friends to search my public tier | `POST /v1/peer/<pid>/allow-search` | `am peer allow-search` |
 | Revoke opt-in | `POST /v1/peer/<pid>/allow-search {allow:false}` | `am peer unallow-search` |
 | Blacklist | `POST /v1/peer/<pid>/blacklist` | `am peer blacklist` |
@@ -316,7 +316,24 @@ contacts a peer, so the switch cannot slow down the common path.
 | 30-49 | Friend can be queried for PPS (with permission) but their results carry `source_trust < 50` | Incoming facts quarantined |
 | 50-69 | Friend is "trusted enough" for PPS auto-recall | Incoming facts accepted |
 | 70-100 | Friend is "fully trusted" — rekey auto-accepted | Incoming facts accepted |
-| New peer | trust=30 default | Quarantined until proven |
+| New peer | trust default — see note | Quarantined until proven |
+
+<!-- TODO verify: the default trust for a newly added peer is inconsistent
+across sources — this table says 30, `am peer friend add --help` says 60, and
+`peer_relationships.DEFAULT_TRUST = 30`. Confirm which one the code actually
+applies. -->
+
+### Other `am peer` commands not covered above
+
+```bash
+am peer friend code                     # show / publish your friend code
+am peer friend requests                 # incoming friend requests
+am peer friend accept <peer_id>
+am peer friend reject <peer_id>
+am peer friend add --send / --no-send   # send (or not) a friend request (v1.16.83)
+am peer friend add --note "..."         # attach a note to the request
+am peer search --topic <t> --topic-min-weight <w> --limit <n>
+```
 
 `/v1/peer/public_search` server-side gate requires **our trust in
 them >= 50**. This is the explicit minimum for "trustworthy enough
@@ -333,10 +350,25 @@ separate from this.
 
 Decay is **admin-initiated only** (no auto-cron) to keep the trust
 surface auditable:
+
+<!-- TODO verify: `am peer trust decay` / `show` / `bump` could NOT be
+confirmed to work. `cmd_peer_trust_decay` / `_show` / `_bump` exist in
+`cli/main.py` (~lines 7442 / 7453 / 7471) but are never registered with the
+argparse parser — `am peer trust --help` only lists `peer_id score`. Either
+the registration is missing (a code bug) or these subcommands were never
+shipped. Do not treat the three commands below as usable until this is
+resolved. -->
+
 ```bash
-am peer trust decay  # sweep stale peers
-am peer trust show <peer_id>  # display state + age + error count
-am peer trust bump <peer_id> <delta>  # manual override
+am peer trust decay  # sweep stale peers        -- may not be registered
+am peer trust show <peer_id>  # state + age + errors -- may not be registered
+am peer trust bump <peer_id> <delta>  # manual override -- may not be registered
+```
+
+The registered trust command is:
+
+```bash
+am peer trust <peer_id> <score>   # set a peer's trust score directly
 ```
 
 ---

@@ -8,7 +8,7 @@ classification, fact extraction and tier routing.
 
 ## What's new
 
-### Astor-side (`D:\ai\astor-memory`)
+### Astor-side (`D:\AI\astor-memory`)
 
 | File | Change |
 |---|---|
@@ -27,7 +27,13 @@ Tests:
 54 passed (Astor + MCP auto_observe suites)
 ```
 
+<!-- TODO verify: the "54 passed" test count was not re-run. -->
+
 ### Noise filter rules (`astor_should_skip_auto_observe`)
+
+<!-- TODO verify: the specific skip reasons and thresholds below were not
+re-checked against `forge/extractor.py`. Confirm `NOISE_PREFIXES`,
+`MIN_AUTO_OBSERVE_LENGTH` and the reason strings before relying on them. -->
 
 | Reason | When |
 |---|---|
@@ -40,6 +46,9 @@ Tests:
 `NOISE_PREFIXES = ("嗯", "ok", "好", "好的", "thanks", "谢谢", "hi", "hello", "👍", "你好")`
 
 ### Outcome / importance / tier routing (`astor_auto_observe`)
+
+<!-- TODO verify: the importance values and tier routing below were not
+re-checked against `forge/extractor.py`. Confirm before relying on them. -->
 
 | outcome | importance | tier |
 |---|---|---|
@@ -68,6 +77,10 @@ Any agent framework (Hermes, EvoX, OpenClaw, CLI) should:
 2. Call `astor_auto_observe(text, agent_id, user_id, namespace)` (or the MCP tool `astor_auto_observe` for MCP-based agents).
 3. If `observed=True` and `tier` is set, POST to `http://127.0.0.1:7803/v1/write` with that tier.
 4. If `observed=False`, do nothing.
+
+`astor_auto_observe` returns `observed`, `tier`, `importance`, `outcome`,
+`skipped_reason` and `facts` — use `facts` (not the raw turn text) as the
+payload for the `/v1/write` call.
 
 That's it. The agent does not classify, decide tier, or filter noise — Astor does.
 
@@ -116,7 +129,7 @@ except Exception:
 Then before running the MCP server, set:
 
 ```text
-ASTOR_MEMORY_SRC=D:\ai\astor-memory
+ASTOR_MEMORY_SRC=D:\AI\astor-memory
 ```
 
 This monkey-patches `list_tools()` and `call_tool()` to add the
@@ -132,7 +145,8 @@ cp -f /d/ai/astor-memory/astor_memory/hermes_adapter.py \
       "<ASTOR_RUNTIME_DIR>/astor_memory/hermes_adapter.py"
 
 find "<ASTOR_RUNTIME_DIR>/astor_memory" -name __pycache__ -type d -exec rm -rf {} +
-am server stop && am server start
+# restart the server (there is no `am server` subcommand)
+python -m astor_memory.server --port 7803
 ```
 
 Verify:
@@ -147,7 +161,7 @@ curl -m 5 -sS http://127.0.0.1:7803/v1/health
 cd /c/Users/<user>/.evox/agent/mcp-servers/astor-memory-rest-mcp
 ASTOR_DIR='<runtime-dir>' python -c "
 import sys
-sys.path.insert(0, r'D:\ai\astor-memory')
+sys.path.insert(0, r'D:\AI\astor-memory')
 import mcp_server_extension
 import server, json
 resp = server.handle({'jsonrpc':'2.0','id':1,'method':'tools/call',
@@ -170,7 +184,8 @@ sqlite3 <ASTOR_RUNTIME_DIR>/public/memory/astor_canonical_public.db \
 
 Expected: only known agents, second query returns 0.
 
-## Disable auto-memory per agent
+## Disabling auto-memory
 
-Set `ASTOR_AUTO_MEMORY_ENABLED=0` in the agent's environment to skip
-`astor_auto_observe` entirely.
+There is **no** `ASTOR_AUTO_MEMORY_ENABLED` env var — nothing in the
+codebase reads it. To disable auto-memory, do not call
+`astor_auto_observe` (or do not wire the adapter hook) for that agent.

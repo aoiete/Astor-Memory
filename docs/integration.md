@@ -12,14 +12,14 @@ design philosophy](https://mp.weixin.qq.com/s/2AC0yy6HdUMC9EU4DccgFA)):
 > **Agent can change. Model can change. But accumulated context must not.**
 
 astor-memory is built for this. It runs as a local REST service, stores
-facts in SQLite, and exposes 25+ endpoints that any HTTP client can call.
+facts in SQLite, and exposes 124 routes that any HTTP client can call.
 
 ## 30-second quickstart
 
 ```bash
 # 1. Start the server
 pip install astor-memory
-astor-memory serve --port 7803
+python -m astor_memory.server --port 7803
 
 # 2. From any Python agent:
 python -c "
@@ -131,7 +131,7 @@ Default tier for client.write() is `private`. Override with `tier="source"`.
 | `/v1/reflection/run` | POST | trigger self-reflection |
 | `/v1/audit/health` | GET | audit subsystem health |
 | `/v1/lex/stats` | GET | lexical index stats |
-| ... 11 more | | see `python -m astor_memory.server --help` |
+| ... 111 more | | see `python -m astor_memory.server --help` |
 
 ## Design philosophy
 
@@ -167,12 +167,15 @@ astor-memory takes this philosophy and applies it to the memory layer:
 You can use both — they're not mutually exclusive. astor-memory can act
 as the persistent backend while Memmy provides the UI layer, or vice versa.
 
-## Roadmap (v1.15+)
+## Roadmap
 
 - LLM-assisted classification for ambiguous content
 - Embedding-based skill cluster detection
 - WebSocket streaming for real-time updates
 - Multi-server replication (when local isn't enough)
+
+<!-- TODO verify: this roadmap block was written for v1.15+ and its status has
+not been re-checked against the current release. -->
 
 ## Getting help
 

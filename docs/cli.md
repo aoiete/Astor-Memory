@@ -38,6 +38,7 @@ command that was removed disappears from here.
 | `am reflection` | Episodic reflection (merge + tombstone) |
 | `am auto-link` | Zettelkasten auto-link (audit-safe) |
 | `am decay-sweep` | [v1.14.73] Auto soft-tombstone facts by stale policy |
+| `am consolidate` | Sleep-period memory maintenance (ADR-0007): dedup / upgrade / classify / promote |
 | `am bot` | Multi-user bot management (admin only) |
 | `am admin` | admin system operations |
 | `am lock-rule` | Manage LOCK rules that drive /v1/classify |
@@ -223,8 +224,8 @@ options:
   --user-id USER_ID     Private-tier owner id
   --limit LIMIT         Rows to list; 0 = all (default 50)
   --show                Print the row content
-  --archive             Soft-tombstone the matched rows (reversible via am
-                        restore)
+  --archive             Soft-tombstone the matched rows (reversible via POST
+                        /v1/fact/<id>/restore)
 ```
 
 ### `am recall`
@@ -340,16 +341,6 @@ options:
 ```
 
 ### `am reembed`
-
-Re-computes embeddings for canonical facts that do not have one. It
-walks every (tier, user) pair, including the private ones -- writing
-into a private scope needs the owner identity, and a scope it cannot
-write to is named in the output rather than skipped silently.
-
-A fact in the store with no embedding is captured and not retained:
-the semantic channel cannot reach it, so it comes back only on an
-exact keyword match. `scripts/astor_doctor.py check` reports how many
-there are per tier.
 
 ```
 usage: am reembed [-h] [--limit LIMIT] [--batch-size BATCH_SIZE]
@@ -518,15 +509,38 @@ options:
   -h, --help            show this help message and exit
 ```
 
+### `am consolidate`
+
+```
+usage: am consolidate [-h] [--actions ACTIONS] [--age-days AGE_DAYS]
+                      [--user USER] [--tier {all,public,source,private}]
+                      [--cap CAP] [--execute] [--report REPORT]
+
+options:
+  -h, --help            show this help message and exit
+  --actions ACTIONS     comma-separated subset of
+                        dedup,upgrade,classify,promote
+  --age-days AGE_DAYS   only consider facts older than this (default 0 = every
+                        age)
+  --user USER           whose private tier to look in ('admin' = admin's own
+                        DB)
+  --tier {all,public,source,private}
+                        which tier to look in (default all)
+  --cap CAP             max facts to consider per run (default 6000)
+  --execute             actually apply the changes; default is a dry-run
+                        report
+  --report REPORT       write the JSON report to this file
+```
+
 ### `am bot`
 
 ```
 usage: am bot [-h]
-              {on,off,add-user,list-users,promote,demote,bind-platform,unbind,status}
+              {on,off,add-user,list-users,promote,demote,bind-platform,unbind,status,apikey}
               ...
 
 positional arguments:
-  {on,off,add-user,list-users,promote,demote,bind-platform,unbind,status}
+  {on,off,add-user,list-users,promote,demote,bind-platform,unbind,status,apikey}
     on                  Enable multi-user mode
     off                 Disable multi-user mode
     add-user            Create empty 9-db layout for a new user
@@ -536,6 +550,7 @@ positional arguments:
     bind-platform       Map platform chat_id to user_id
     unbind              Remove a platform binding
     status              Show bot on/off + platform bindings
+    apikey              Issue / list / revoke per-user API keys
 
 options:
   -h, --help            show this help message and exit

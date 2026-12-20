@@ -22,8 +22,8 @@ priorities follow from that:
    rules, and reference material that the admin curates. Public tier is
    the answer; private tier is the per-user private tier.
 
-3. **No vendor lock-in.** Each user's memory is just a SQLite file under
-   `~/.astor/users/<id>/`. They can `git pull` to back up, `sqlite3` to
+3. **No vendor lock-in.** Each user's memory is just SQLite files under
+   `<ASTOR_DIR>/users/<id>/memory/`. They can `git pull` to back up, `sqlite3` to
    inspect, or move their data to another install. Nothing is
    proprietary storage.
 
@@ -59,8 +59,8 @@ Astor-Memory decomposes memory into three single-responsibility stores. Each doe
 ### `bus` — event log (append-only)
 
 ```python
-# astor_memory/bus.py
-class Bus:
+# astor_memory/bus/store.py
+class AstorBus:
     """Append-only event log. SQLite + WAL. Time-series."""
 
     def append(self, event: Event) -> EventId:
@@ -72,10 +72,15 @@ class Bus:
 
 **Why a separate event log?** Because raw events are valuable even when not yet structured. A user typing "user prefers concise replies" creates one event. Three months later, we may discover it relates to a behavior pattern. The bus preserves that original signal.
 
-**Storage**: 3 separate SQLite files with WAL mode (one per store):
-- `~/.astor/astor_bus.db` — events + memory_candidates + memory_canonical + audit_log
-- `~/.astor/astor_nest.db` — vector embeddings
-- `~/.astor/astor_forge.db` — LLM extraction cache
+**Storage**: SQLite files with WAL mode, one per store × tier
+(`_internal/acl_layout.py`):
+- `<ASTOR_DIR>/public/memory/astor_bus_public.db` — events + memory_candidates + memory_canonical + audit_log
+- `<ASTOR_DIR>/source/memory/astor_bus_source.db` — admin-only tier
+- `<ASTOR_DIR>/users/<u>/memory/astor_bus_<u>.db` — per-user private DBs
+
+with the matching `astor_nest_*.db` (vector embeddings) and
+`astor_lex_*.db` (lexical index) files, plus `astor_audit.db` and
+`astor_grants.db` — 9 DBs in the default layout.
 
 Why 3 files (per user lock 2026-08-15): independent backup/migration, independent lock contention (bus write-heavy vs nest read-heavy), independent schema evolution (HNSW in v2.0+ won't touch bus).
 
@@ -84,8 +89,8 @@ Why 3 files (per user lock 2026-08-15): independent backup/migration, independen
 ### `forge` — fact extraction (LLM-async)
 
 ```python
-# astor_memory/forge.py
-class Forge:
+# astor_memory/forge/extractor.py
+class AstorFact:
     """Extract structured facts from raw events. Async via daemon thread."""
 
     def extract(self, event_id: EventId) -> Fact:
@@ -104,8 +109,8 @@ class Forge:
 ### `nest` — vector store (SQLite + NumPy kNN)
 
 ```python
-# astor_memory/nest.py
-class Nest:
+# astor_memory/nest/vector_store.py
+class AstorNest:
     """Vector store. SQLite for text + NumPy for brute-force kNN."""
 
     def index(self, fact: Fact) -> None:
@@ -170,7 +175,7 @@ We considered 2 (just public/private) and 5 (PowerContext's profile/private/shor
 - **2 is too coarse.** Admins need a tier for "I see this but the end user doesn't" — for things like debugging context, internal notes, agent self-patterns. Without it, admins either leak too much (everything in `public`) or hide useful context from the agent (everything in `private`).
 - **5 is over-scoped.** PowerContext's 5 tiers mix spatial (where it lives) with temporal (how long it lives) with audience (who sees it). We separated these concerns: spatial = 3 tiers (this section), temporal = 3 scopes (next section), audience = ACL grants (later in this section).
 
-### 3-store × 3-tier matrix (v1.16.71)
+### 3-store × 3-tier matrix
 
 ```mermaid
 graph TD
@@ -211,20 +216,14 @@ Per-user private DBs (`users/<u>/memory/astor_bus_<u>.db`) sit alongside the pub
 
 ### ACL rules
 
-```yaml
-# ~/.astor/config.yaml
-tiers:
-  default: public              # default tier for writes
-  admin_only: source           # only admins can write to source
+ACL is enforced in code (`acl.py` + the server `before_request` hook
+described below), not by config. The `tiers:` / `grants:` YAML block that
+older versions of this document showed here is **not read by any code** —
+no config key named `tiers.default` or `grants` exists in
+`config.py::_default_config`.
 
-# Per-rule grants (v1.1+)
-grants:
-  - rule_id: P-CRON-DATA-010
-    grants: [admin]
-    # v1.0: hardcoded by tier; v1.1+ configurable
-```
-
-Default behavior: writes go to `tier.default`. Reads default to `tier.default` + the user's own `private × N` row.
+Default behavior: the tier is chosen per write; reads default to the
+caller's tier plus the user's own `private × N` row.
 
 ### ACL enforcement flow (v1.1.1 — per-request actor resolution)
 
@@ -288,7 +287,7 @@ A `short_term` fact that gets accessed ≥ 5 times in 30 days auto-promotes to `
 
 Three automatic processes prevent unbounded growth. Inspired by Ebbinghaus forgetting curve + PowerContext RFC 0020 lifecycle model.
 
-### Dream-tier promotion (v1.16.71) — distinct-hit gate
+### Dream-tier promotion — distinct-hit gate
 
 ```mermaid
 stateDiagram-v2
@@ -336,8 +335,9 @@ A fact that's never accessed decays exponentially. A fact accessed 100 times dec
 Facts with cosine similarity ≥ 0.85 consolidate into one revision. The merged fact inherits the union of references and the max confidence.
 
 Triggered by:
-- `am compact` (manual)
-- Nightly cron (automatic, off by default; enable via `am config lifecycle.auto_merge=true`)
+- The REST merge endpoints (`/v1/merge/find`, `/v1/merge/apply`) — there is
+  no `am compact` subcommand
+- Lifecycle scheduling via the `lifecycle.*` config keys
 
 ### Promote (graduate facts to rules)
 
@@ -347,14 +347,18 @@ This is how agent behavior patterns become encoded as default policies.
 
 ### Configuration
 
+The lifecycle config keys that exist (`config.py::_default_config`):
+
 ```yaml
-# ~/.astor/config.yaml
 lifecycle:
-  decay_half_life_days: 30
-  merge_threshold: 0.85
-  promote_threshold: 3
-  auto_compact: false  # enable nightly cron
+  compact_frequency_hours: <int>
+  recency_half_life_days: <int>
+  long_gap_thin_days: <int>
 ```
+
+`decay_half_life_days`, `merge_threshold`, `promote_threshold`,
+`auto_compact` and `auto_merge` are **not** read by any code — writing them
+with `am config set` succeeds silently and does nothing.
 
 ---
 
@@ -417,7 +421,7 @@ Example output:
 
 ### Why citation-first?
 
-**Citation proves locatability, not correctness.** A hit with `ref=f_8a3b2c1d:rev_2` lets the agent call `am verify f_8a3b2c1d:rev_2` to confirm the content still exists and hasn't been superseded.
+**Citation proves locatability, not correctness.** A hit with `ref=f_8a3b2c1d:rev_2` lets the agent confirm the content still exists and hasn't been superseded via `GET /v1/fact/<id>/provenance` (there is no `am verify` subcommand).
 
 Low-confidence hits (< 0.7) require explicit human ack before injection into context packs. This prevents hallucination cascades.
 
@@ -481,13 +485,16 @@ anthropic.messages(messages=[{"role": "user", "content": inject(pack)}])
 ### Configuration
 
 ```bash
-am config llm.provider=openai        # default
-am config llm.provider=anthropic
-am config llm.provider=gemini
-am config llm.provider=deepseek
-am config llm.provider=zhipu
-am config llm.provider=ollama         # local
+export OPENAI_API_KEY=...        # openai
+export ANTHROPIC_API_KEY=...     # anthropic
+export GOOGLE_API_KEY=...        # gemini
+export DEEPSEEK_API_KEY=...      # deepseek
+export ZHIPU_API_KEY=...         # zhipu
+export OLLAMA_HOST=...           # local
 ```
+
+There is no `llm.provider` config key — provider selection is env-driven
+(`forge/llm_extract.py::PROVIDER_ENV_KEYS`).
 
 Same recall output, different LLM downstream. The 16 iron rules (P-CITATION-015 etc.) ensure every context pack is auditable regardless of provider.
 
@@ -503,10 +510,13 @@ Astor-Memory supports two modes with the same code path. The mode is determined 
 am init
 ```
 
-Creates:
-- `~/.astor/public.db` — shared knowledge
-- `~/.astor/source.db` — admin-private (agent + admin)
-- `~/.astor/private_admin.db` — self-private (admin's own user, present in both single-user and multi-user modes)
+Creates the 9-DB layout under `<ASTOR_DIR>` (`_internal/acl_layout.py`):
+- `public/memory/astor_bus_public.db` — shared knowledge
+- `source/memory/astor_bus_source.db` — admin-private (agent + admin)
+- `users/admin/memory/astor_bus_admin.db` — self-private (admin's own user, present in both single-user and multi-user modes)
+
+plus the matching `astor_nest_*.db` / `astor_lex_*.db` files, `astor_audit.db`
+and `astor_grants.db`.
 
 ### Multi-user mode
 
@@ -516,10 +526,8 @@ am bot add-user alice
 am bot add-user bob
 ```
 
-Creates:
-- `~/.astor/public.db` (shared)
-- `~/.astor/source.db` (admin)
-- `~/.astor/private_<user_id>.db` — one per user
+Creates one `users/<user_id>/memory/astor_bus_<user_id>.db` per user
+alongside the public/source DBs.
 
 The CLI command `am bot on` triggers the structure creation; the code path is identical otherwise.
 
@@ -581,14 +589,9 @@ Astor-Memory ships as a single daemon, library, or REST server:
 astord                  # in-process bus + forge + nest
 ```
 
-Or even simpler — **library mode**:
-
-```python
-from astor_memory import AstorMemory
-am = AstorMemory()
-am.write("...")
-am.read("...")
-```
+Or even simpler — **library mode**. `astor_memory` exports
+`['__version__', 'astor_bus', 'astor_nest', 'astor_forge']`; there is no
+`AstorMemory` class to instantiate.
 
 No daemon, no port. Library imports directly.
 
@@ -610,7 +613,9 @@ def read():
     return am.read(request.json["query"])
 ```
 
-Run with `am serve --port=7803` (optional, defaults off in library mode).
+Run with `python -m astor_memory.server --port 7803` (there is no
+`am serve` subcommand and no `astor-memory` console script — `[project.scripts]`
+only defines `am`).
 
 ### Why in-process?
 
@@ -646,13 +651,7 @@ Full rule list and implementation details: [`docs/contributing.md`](../docs/cont
 
 ## 12. External skill governance
 
-Astor-Memory doesn't own external skills. It can *scan* and *reference* them, but not edit or copy.
-
-```bash
-am skill scan                              # index ~/.hermes/skills/
-am skill import moomoo-currency-pitfall    # reference into catalog
-am skill edit moomoo-currency-pitfall      # REFUSE — external skill, Hermes owns content
-```
+Astor-Memory doesn't own external skills. It can *reference* them, but not edit or copy them. There is no `am skill` subcommand — skills are indexed and managed by the agent runtime (e.g. Hermes), not by `am`.
 
 Only Astor-managed skills (created via `from-experience` in v1.1+) can be edited.
 
@@ -705,7 +704,7 @@ doc for full P1/P2/P3 priority list.
 
 ## Next
 
-- [`docs/api.md`](./api.md) — full REST endpoint reference (18 endpoints)
+- [`docs/api.md`](./api.md) — full REST endpoint reference (124 routes)
 - [`docs/integration-research-everos-a-mem-2026-08-16.md`](./integration-research-everos-a-mem-2026-08-16.md) — competitive landscape (EverOS + A-MEM research)
 - [`docs/migration.md`](./migration.md) — migrate from mem0 / Letta / Zep / MemGPT / ChromaDB / Pinecone / Weaviate / plain files
 - [`docs/agent-adapters.md`](./agent-adapters.md) — MCP / LangChain / REST / Python integration

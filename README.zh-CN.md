@@ -117,15 +117,22 @@ CLI(`am`)、REST(`/v1/...`)、MCP 工具,还有一个 dashboard。同一个 serv
 ```
 
 `am init` 首次运行时会让你选数据目录,并记在 `~/.astor/install.json`,
-所以下次安装不用重新选。
+所以下次安装不用重新选。早于 `Astor-Data` 这个名字的安装,数据留在原地 ——
+名字只是外观,数据不是。
 
 Server 默认绑定 `127.0.0.1:7803`。远程访问请用 Cloudflare Tunnel、nginx 或 peer-anything 反向代理 —— server 不会绑定 `0.0.0.0`,除非你显式传 `--host 0.0.0.0`。
 
 尚未发布到 PyPI,从源码安装(一条命令),之后 `am` 成为 console script:
 
 ```bash
-pip install "astor-memory @ git+https://github.com/aoiete/Astor-Memory.git"
+git clone https://github.com/aoiete/ASTOR-Memory.git Astor-Code
+cd Astor-Code
+pip install -e .
 ```
+
+请用 editable 方式安装。非 editable 安装会在 site-packages 里放一份包副本,
+于是 checkout、site-packages 副本和 runtime 树里都有代码,"现在跑的是哪一份"
+就没有好答案。editable 让 checkout 成为唯一副本:`git pull` 就是升级。
 
 可选 `[muse]` extra 安装 Muse 适配器包。发布到 PyPI 后会改成
 `pip install astor-memory`。
@@ -195,10 +202,17 @@ claude mcp add astor-memory -- am mcp serve
 ## 快速开始
 
 ```bash
-# 安装(尚未发布到 PyPI,从源码装)
-pip install "astor-memory @ git+https://github.com/aoiete/Astor-Memory.git"
+# 安装(尚未发布到 PyPI —— 从 checkout 装,editable)
+git clone https://github.com/aoiete/Astor-Memory.git
+cd Astor-Memory
+pip install -e .
 # 或带 Muse 适配器
-pip install "astor-memory[muse] @ git+https://github.com/aoiete/Astor-Memory.git"
+pip install -e ".[muse]"
+
+# Windows:启动任何东西之前,先确认这台机器能跑 astor。
+# 只要一秒。如果 Visual C++ runtime 对 onnxruntime 来说太旧,
+# `am preflight --fix` 会帮你下载并安装。
+am preflight --fix
 
 # 初始化全新 runtime
 export ASTOR_DIR=/var/lib/astor
@@ -224,10 +238,64 @@ curl -X POST http://127.0.0.1:7803/v1/write \
 curl -X POST http://127.0.0.1:7803/v1/read \
      -H 'Content-Type: application/json' \
      -d '{"query":"favorite color","user":"admin","tier":"private","top_k":5}'
+
+# 渐进加载:"level":"L0" 返回一句话摘要而不是全文
+# (token 少约 90%),摘要不够用时 GET /v1/fact/<id> 取回单条事实全文。
 ```
 
 完整 endpoint 参考: [docs/api.md](docs/api.md)
 每库 schema 和 ACL 矩阵: [docs/architecture.md](docs/architecture.md)
+
+### 流程(procedure),以及保持池子干净
+
+一个长期存活的池子需要两件事,各有一个命令。
+
+**`am procedure`** 把一条事实写成"问题能匹配上"的形状。一条 procedure 说明
+*什么时候*发生、*怎么诊断*、*该做什么*、*怎么确认生效*。触发条件放在最前面,
+这样一个问句形状的 query 命中的是这条 procedure,而不是一段碰巧含有相同词的
+文字。
+
+```bash
+am procedure \
+  --trigger "dashboard login page will not load" \
+  --analysis "curl the public /login; 1033 means the tunnel is down" \
+  --action "start the tunnel service" \
+  --verify "public /login returns 200"
+```
+
+用 `--text` 或 `--from-file` 代替这四段时,各部分会从自由格式的描述里切出来。
+Procedure 落在 `memory_class='experience'`;内容以 `[PROCEDURE]` 开头,四段同时
+存在 `metadata.procedure` 里。
+
+**`am skill-distill`** 把一条 procedure 记忆渲染成 agent skill 文档 ——
+一份直接改变行为、而不是等着被召回的文件。渲染器与平台无关:它只输出
+Agent Skills 约定(带 `name` 和 `description` 的 frontmatter,加 markdown 正文),
+别的都不管。文档放哪、加哪个平台专属的 frontmatter,由你决定。
+
+```bash
+am skill-distill --fact 42 --out-dir ./skills --name triage \
+    --description "Use when the dashboard will not load."
+am skill-stale-check --skills-dir ./skills
+```
+
+每份渲染出来的文档都用内容哈希记录它的来源事实,所以 `skill-stale-check`
+能报出源已变更或已归档的文档。`--sanitize` 会替换机器本地标识符,用于要
+外发的文档。
+
+**`am noise-scan`** 报告一个池子里有多少是机器噪音 —— 抽取器逐字抓下来的
+工具输出、测试 fixture、状态 dump。它是只读的。识别噪音和删除噪音是两个决定,
+第二个留给运营者。
+
+```bash
+am noise-scan --tier private --user-id admin
+# [noise-scan] tier=private user=admin
+#   active facts : 5469
+#   machine noise: 0  (0.0%)
+```
+
+判定条件刻意收得很窄。宽前缀匹配会把真教训一起带走 —— 光 `maker_pocket`
+就能命中真正的 R-class 写作,一次会话卫生 tick 也可能以真结论结尾。只有那些
+不可能是知识的形状才被匹配。
 
 ---
 
@@ -278,7 +346,10 @@ curl -X POST http://127.0.0.1:7803/v1/binding/bind \
      }'
 ```
 
-返回当前激活绑定;同一个 `chat_id` 的后续调用自动解析为 `user_id=alice`。Binding 通过 `POST /v1/binding/lookup` 用 `{platform_id, chat_id}` 查询 —— 这是每一层服务的规范 "这是谁?" 解析器。
+返回当前激活绑定;同一个 `chat_id` 的后续调用自动解析为 `user_id=alice`。Binding 通过 `GET /v1/binding/lookup?platform_id=<id>&chat_id=<id>` 查询 —— 这是每一层服务的规范 "这是谁?" 解析器。(`platform` 被接受为 `platform_id` 的别名。)
+
+> **新集成请优先用 API key。** 上面的 bind/lookup 这一对是按消息解析身份的,
+> 而且建的时候需要管理凭证。key 直接携带身份:见 [API keys](#api-keys)。
 
 ### 4. 通过平台范围的 endpoint 读写
 
@@ -380,10 +451,16 @@ Dashboard HTML 在公开 repo 中作为通用模板发布;本地实例是运营�
 | `/v1/binding/bind` | POST | 绑定聊天会话到用户 |
 | `/v1/binding/lookup` | GET | 解析 chat_id → user_id |
 | `/v1/binding/list` | GET | 列出所有 binding (admin) |
+| `/v1/binding/api-key` | POST | 签发每用户 key (admin;secret 只显示一次) |
+| `/v1/binding/api-key/list` | GET | 列出 key —— 只有 key_id + 指纹 (admin) |
+| `/v1/binding/api-key/revoke` | POST | 吊销一个 key (admin) |
 | `/v1/peer/list` | GET | 列出 peer-friends (PPS) |
 | `/v1/peer/add` | POST | 添加 peer-friend |
 | `/v1/peer/<peer_id>/trust` | POST | 调整信任分数 (0-100, 默认 30) |
 | `/v1/peer/<peer_id>/blacklist` | POST | 屏蔽一个 peer |
+| `/v1/peer/quarantine/list` | GET | 等待运营者审核的未知 peer |
+| `/v1/peer/unquarantine` | POST | 批准一个被隔离的 peer |
+| `/v1/peer/health` | GET | Peer 网络健康 |
 | `/v1/episode` | POST | 追加原始 episode (L0 cone) |
 | `/v1/episode/<id>` | GET | 按 id 获取 episode |
 | `/v1/episode/list` | GET | 列出最近 episode |
@@ -398,6 +475,46 @@ Dashboard HTML 在公开 repo 中作为通用模板发布;本地实例是运营�
 
 ---
 
+## API keys
+
+不是聊天 bot 的集成没有平台签发的 sender id,所以它没有 `(platform, chat_id)`
+可以解析 —— 这正是 bind/lookup 这一对在 Muse 和其他 HTTP 形状的集成上别扭的
+原因。key 直接携带身份:一个 header,不用逐条消息 lookup,客户端上也没有
+binding 状态。
+
+```bash
+am bot apikey issue alice --label alice-muse --platform muse
+# 打印一次 key —— server 只保留它的 sha256
+```
+
+运行时只有一个 header:
+
+```bash
+curl -X POST http://127.0.0.1:7803/v1/write \
+     -H 'Authorization: Bearer ***' \
+     -H 'Content-Type: application/json' \
+     -d '{"text": "alice prefers short answers", "kind": "fact"}'
+```
+
+`/v1/read`、`/v1/consult` 和 `/v1/skill/*/invoke` 用同一个 header。
+`platform` / `chat_id` 不再必需;key 里带了也只进审计日志。档路由仍在 server 端 ——
+客户端永远不选档。
+
+**key 能做什么、不能做什么**
+
+- 它只充当一个 `user_id`,`role='user'` —— 即使这个用户在 `user_meta` 里是
+  admin。key 是某个用户自己数据的运行时凭证,不是管理凭证。
+- 它的 scope 只能收窄 role 已经允许的范围。默认是
+  `read:private write:private read:public`;写共享层是要你显式授权的
+  (`--scope write:public`)。
+- 它不能签发、列出或吊销 key。那些仍然在 admin 口令后面,和 `am bot promote` 一起。
+- 吊销在下一个请求生效。`am bot apikey list` 显示 `key_id` 和 12 位指纹 ——
+  永远不显示 secret。
+
+Key 以哈希存储,所以数据库副本无法重放。明文只存在于 `issue` 的响应里。
+
+---
+
 ## 点对点公开档
 
 Peer gossip 是开箱即用的 —— 这不是路线图上的待办。新节点会向网络宣告自己,
@@ -406,6 +523,8 @@ Peer gossip 是开箱即用的 —— 这不是路线图上的待办。新节点
 | 操作 | 怎么做 |
 |---|---|
 | 添加 peer | `POST /v1/peer/add` |
+| 对签名查询开放公开档 | `POST /v1/peer/open-search` |
+| 谁是开放的 | `GET /v1/peer/open-search` |
 | 列出 peer | `GET /v1/peer/list` |
 | 调整信任 | `POST /v1/peer/<peer_id>/trust` (0-100,默认 30) |
 | 屏蔽 peer | `POST /v1/peer/<peer_id>/blacklist` |
@@ -414,12 +533,74 @@ Peer gossip 是开箱即用的 —— 这不是路线图上的待办。新节点
 | 观察网络 | Dashboard → peer 面板,或 `GET /v1/peer/health` |
 | 限流状态 | `GET /v1/peer/rate-limit` |
 
+Peer 搜索需要双方都有关系。Open search 是另一种模式:把你的 `public` 档发布给
+任何签名能验证的 peer,而不需要添加任何人。默认关闭。
+
+```bash
+# 对每个签名可验证的 peer 开放
+curl -X POST localhost:7803/v1/peer/open-search \
+     -H 'Content-Type: application/json' \
+     -d '{"allow": true, "peer_id": "*"}'
+
+# 或只邀请一个节点
+curl -X POST localhost:7803/v1/peer/open-search \
+     -H 'Content-Type: application/json' \
+     -d '{"allow": true, "peer_id": "astor:<32-hex>"}'
+```
+
+它刻意不是什么:只有 `public` 档、只读、按调用方限流,而且不建立任何好友关系。
+`source` 和 `private` 够不到 —— 公开库是唯一被打开的文件,所以这条边界是
+结构性的,而不是一个过滤器。
+
 硬边界:只有 `public` 会 gossip。`private` 和 `source` 永不离开本节点,
 跟信任分多高无关。进来的 peer 流量按 peer 限流,未被你批准的 peer 待在
 隔离区里,无法写入。
 
 **60 秒上手:** 本地起两个节点,互相添加为 peer,在节点 A 上 `POST /v1/write`
 一条 `"tier": "public"` 的 fact,然后在节点 B 上 `/v1/read` 出来。
+
+---
+
+## 共享档留下方法,丢掉机器
+
+一条 `public` 档的 fact 对联邦里每个 peer 都可读。这正是这一档的意义:一个节点
+弄明白了怎么抓某个页面,下一个节点继承的是方法,而不是再花一天。
+
+这也是这一档需要边界的原因。方法值得共享;学到它的那个机器的工作目录、用户
+profile、主机名和 LAN 地址不值得。读公开档的 peer 应该学到方法,而不是找到它的
+那台主机的地图。
+
+所以公开写入在入口就被清洗。规则是结构性的,不是某个运营者路径的清单:
+
+```
+C:\Users\someone\AppData   ->  <home>\AppData
+D:\work\project\file.py     ->  <root>\project\file.py
+/home/someone/x               ->  <home>/x
+\\HOST\share                ->  \\<host>\share
+<private-ip>                  ->  <private-host>
+丙子/丙申/壬辰/乙巳          ->  <birth-pillars>
+birthday 1996-08-23          ->  <birth-date>
+```
+
+路径会点名它的主人,所以名字也一起去掉 —— 名字是在路径被改写**之前**从文本里
+学出来的,因为改写之后就没什么可学的了。
+
+清洗在 `promote_candidate` 里,那是每条写入路径都经过的唯一漏斗:HTTP API、
+`am write`、抽取器、learner。`private` 和 `source` 档不受影响 —— 本地路径在那
+两档里有用,而且这两档都不离开机器。
+
+| 命令 | 作用 |
+|---|---|
+| `am scrub-public` | 改写已经在公开档里的事实(默认 dry run;`--apply` 才写) |
+| `am mine-public` | 把 private 档学到的东西搬进公开档(默认 dry run;`--apply` 才写) |
+
+挖掘保留的是方法而不是历史的事实 —— 一条教训、一个成功模式、一个失败模式、
+一个方法 —— 丢掉的是关于人的那些:第一人称、情绪、地理,以及任何被可见性
+分类器判为私有的东西。活下来的会被清洗、蒸馏,并打上
+`distilled_by=am.mine-public`,这样一条共享事实的来源始终可见。
+
+`scripts/mine_public_weekly.py` 每周跑一次挖掘。它刻意是个脚本而不是 prompt:
+挖掘是确定性的,而一个每周唤醒模型去跑一条 query 的定时任务既花钱,还可能出错。
 
 ---
 
@@ -448,3 +629,13 @@ MIT —— 见 [LICENSE](LICENSE)。
 ## 维护者
 
 Astor-Memory Maintainers —— 见 [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md)。
+
+## 安装排错
+
+Windows 安装可能以一种完全不报错的方式失败 —— onnxruntime 需要 Visual C++
+2015-2022 redistributable (x64),没有它的话 import 是一次原生故障而不是异常,
+所以进程在 Python 能报告任何东西之前就死了。
+
+`am preflight` 一秒诊断出这个问题,`am preflight --fix` 修好它。
+完整指南见 **[INSTALL.md](INSTALL.md)**,包括 runtime 无法更新时 astor 回退的
+降级模式。

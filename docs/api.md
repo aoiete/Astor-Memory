@@ -1,7 +1,9 @@
 # REST API reference
 
-> **Status:** v1.1.1 (P0 ACL fix + SQLite thread safety).
-> 18 endpoints total — 11 v1.1.0 base + 7 opt3-6 (merge dedup v2, provenance, versioning, restore).
+> **Status:** v1.17.115.
+> **124 routes** registered in `astor_memory/server.py`. This document covers all of
+> them; where a response shape is only partially known from the route handler it is
+> marked `<!-- TODO verify -->` rather than guessed.
 
 Base URL: `http://127.0.0.1:7803` (default). The server module and the
 legacy `restart.py` daemon both bind to this port.
@@ -12,33 +14,152 @@ For all POST endpoints, send `Content-Type: application/json`.
 
 ## Table of contents
 
-1. [ACL: actor / role resolution](#acl-actor--role-resolution)
-2. [Core write / read](#core-write--read)
+1. [Authentication and global gates](#authentication-and-global-gates)
+2. [ACL: actor / role resolution](#acl-actor--role-resolution)
+3. [Core write / read](#core-write--read)
    - [`POST /v1/write`](#post-v1write)
    - [`POST /v1/read`](#post-v1read)
-   - [`POST /v1/forget`](#post-v1forget) — **opt3-6 (forget + dry-run + audit snapshot)**
-   - [`POST /v1/read/multi`](#post-v1readmulti) — **opt3-6 (cross-tier parallel recall)**
-3. [Auto-link (v1.2.3)](#auto-link-v123--2026-08-16) — *(Zettelkasten auto-link edges at write)*
-4. [Cascade write queue](#cascade-write-queue-v120--2026-08-16) — *(v1.2.0 — durable embed failure queue)*
-5. [Lifecycle: dedup + merge](#lifecycle-dedup--merge)
-   - [`POST /v1/merge/find`](#post-v1mergefind) — **opt3-6 (cosine + LLM judge)**
-   - [`POST /v1/merge/apply`](#post-v1mergeapply) — **opt3-6 (apply reviewed merges)**
-6. [Provenance graph (fact lineage)](#provenance-graph-fact-lineage)
-   - [`GET /v1/fact/<id>/provenance`](#get-v1factidprovenance) — **opt3-6**
-   - [`GET /v1/fact/<id>/lineage`](#get-v1factidlineage) — **opt3-6**
-   - [`GET /v1/fact/<id>/graph.dot`](#get-v1factidgraphdot) — **opt3-6 (graphviz)**
-   - [`POST /v1/fact/<id>/provenance`](#post-v1factidprovenance) — **opt3-6 (record parents)**
-7. [Versioning + restore](#versioning--restore)
-   - [`GET /v1/fact/<id>/versions`](#get-v1factidversions) — **opt3-6**
-   - [`POST /v1/fact/<id>/restore`](#post-v1factidrestore) — **opt3-6**
-   - [`GET /v1/snapshot/stats`](#get-v1snapshotstats) — **opt3-6 (daily snapshot stats)**
-8. [Stats + health](#stats--health)
-   - [`GET /v1/health`](#get-v1health)
-   - [`GET /v1/viewer/stats`](#get-v1viewerstats) — v1.1.0 (MemoraX Viewer)
-   - [`GET /v1/lex/stats`](#get-v1lexstats)
-9. [Admin + installer](#admin--installer)
-   - [`POST /v1/reload`](#post-v1reload) — first_admin only
-   - [`POST /v1/install`](#post-v1install)
+   - [`POST /v1/forget`](#post-v1forget)
+   - [`POST /v1/read/multi`](#post-v1readmulti)
+   - [`POST /v1/classify`](#post-v1classify)
+   - [`GET /v1/context`](#get-v1context)
+   - [`GET /v1/identity`](#get-v1identity)
+4. [Facts (`/v1/fact/*`)](<#facts-v1fact>)
+   - [`GET /v1/fact/<id>`](#get-v1factid)
+   - [`POST /v1/fact/<id>/set_status`](#post-v1factidset_status)
+   - [`POST /v1/fact/<id>/distill`](#post-v1factiddistill)
+   - [`POST /v1/fact/<id>/distill_auto`](#post-v1factiddistill_auto)
+   - [`GET /v1/fact/<id>/provenance`](#get-v1factidprovenance)
+   - [`POST /v1/fact/<id>/provenance`](#post-v1factidprovenance)
+   - [`GET /v1/fact/<id>/lineage`](#get-v1factidlineage)
+   - [`GET /v1/fact/<id>/graph.dot`](#get-v1factidgraphdot)
+   - [`GET /v1/fact/<id>/versions`](#get-v1factidversions)
+   - [`POST /v1/fact/<id>/restore`](#post-v1factidrestore)
+5. [Visibility + distill governance](#visibility--distill-governance)
+   - [`POST /v1/visibility/check`](#post-v1visibilitycheck)
+   - [`POST /v1/visibility/abstract`](#post-v1visibilityabstract)
+   - [`POST /v1/admin/user/<user_id>/toggle_distill`](#post-v1adminuseruser_idtoggle_distill)
+6. [Episodes (`/v1/episode/*`)](<#episodes-v1episode>)
+   - [`POST /v1/episode`](#post-v1episode)
+   - [`GET /v1/episode/<id>`](#get-v1episodeid)
+   - [`GET /v1/episode/list`](#get-v1episodelist)
+   - [`GET /v1/episode/by_fact/<fact_id>`](#get-v1episodeby_factfact_id)
+   - [`POST /v1/episode/link`](#post-v1episodelink)
+7. [Skills (`/v1/skill/*`)](<#skills-v1skill>)
+   - [`GET /v1/skill`](#get-v1skill)
+   - [`GET /v1/skill/<name>`](#get-v1skillname)
+   - [`POST /v1/skill/<name>/invoke`](#post-v1skillnameinvoke)
+   - [`POST /v1/skill/chain`](#post-v1skillchain)
+   - [`POST /v1/skill/recommend`](#post-v1skillrecommend)
+8. [Bitemporal](#bitemporal)
+   - [`POST /v1/bitemporal/invalidate`](#post-v1bitemporalinvalidate)
+   - [`GET /v1/bitemporal/lifecycle/<fact_id>`](#get-v1bitemporallifecyclefact_id)
+   - [`POST /v1/bitemporal/active`](#post-v1bitemporalactive)
+   - [`POST /v1/bitemporal/cascade_forget`](#post-v1bitemporalcascade_forget)
+9. [Chat chunks (`/v1/chat/*`)](<#chat-chunks-v1chat>)
+   - [`POST /v1/chat/ingest`](#post-v1chatingest)
+   - [`POST /v1/chat/recall`](#post-v1chatrecall)
+   - [`POST /v1/chat/cluster/rebuild`](#post-v1chatclusterrebuild)
+   - [`POST /v1/chat/cluster/recall`](#post-v1chatclusterrecall)
+10. [Structured recall surfaces](#structured-recall-surfaces)
+    - [`GET /v1/mental_model`](#get-v1mental_model)
+    - [`GET /v1/mental_model/list`](#get-v1mental_modellist)
+    - [`GET /v1/knowledge_page`](#get-v1knowledge_page)
+    - [`GET /v1/knowledge_page/list`](#get-v1knowledge_pagelist)
+    - [`POST /v1/knowledge_page/upsert`](#post-v1knowledge_pageupsert)
+    - [`GET /v1/graph_recall`](#get-v1graph_recall)
+    - [`GET /v1/graph_recall/entities`](#get-v1graph_recallentities)
+    - [`POST /v1/consult`](#post-v1consult)
+    - [`POST /v1/precedent`](#post-v1precedent)
+    - [`POST /v1/experience`](#post-v1experience)
+    - [`POST /v1/experience/match`](#post-v1experiencematch)
+11. [Peer network (`/v1/peer/*`)](<#peer-network-v1peer>)
+12. [Bindings + API keys (`/v1/binding/*`)](<#bindings--api-keys-v1binding>)
+13. [Grants (cross-user private access)](#grants-cross-user-private-access)
+14. [Auto-link (v1.2.3)](#auto-link-v123--2026-08-16)
+15. [Cascade write queue](#cascade-write-queue-v120--2026-08-16)
+16. [Lifecycle: dedup + merge](#lifecycle-dedup--merge)
+17. [Reflection + failure loop](#reflection--failure-loop)
+18. [Stats, health + audit](#stats-health--audit)
+19. [Admin, installer + session auth](#admin-installer--session-auth)
+20. [Export](#export)
+21. [Static + dashboard surfaces](#static--dashboard-surfaces)
+22. [Versioning this reference](#versioning-this-reference)
+
+---
+
+## Authentication and global gates
+
+Three independent mechanisms sit in front of every route. They are evaluated in
+`before_request` / `_astor_dashboard_auth_gate` before any handler runs.
+
+### 1. Global passcode gate
+
+`_astor_dashboard_auth_gate` (server.py L2416) requires a valid dashboard session
+token (or an accepted Bearer key) on **every** route except these exempt paths:
+
+| Exempt path | Why |
+|---|---|
+| `/dashboard/*` | the dashboard shell itself must load to show the passcode screen |
+| `/static/*` | static assets |
+| `/`, `/index.html`, `/favicon.ico`, `/style.css`, `/app.js` | root-served dashboard assets |
+| `/v1/health` | liveness probes must work unauthenticated |
+| `/v1/auth/*` | the passcode exchange itself |
+
+Everything else — including every `/v1/*` data route — returns **401**
+`{"error": "passcode_required"}` when the gate is armed and no credential is
+presented.
+
+`GET /v1/health` on an **unauthenticated** call returns only:
+
+```json
+{"status": "ok", "version": "1.17.115"}
+```
+
+The full payload (`astor_dir`, `dbs`, `v116x_tier_routing`, `pii_gate`) is
+returned only to an authenticated caller.
+
+### 2. Bearer API keys
+
+`Authorization: Bearer astor_sk_…` (server.py L2146) authenticates machine
+callers. Semantics:
+
+- An **invalid** or revoked key → **401** `{"error": "invalid_api_key"}`.
+- An API key is **never** granted the `admin` role, even if the key's owner is an
+  admin. The request context is forced to `role='user'`.
+- The body fields `user` and `user_id` are **rewritten** to the key's owner. A
+  key holder cannot address another user's data by lying in the body.
+- A non-admin key attempting a cross-user write → **403**
+  `{"error": "cross_user_forbidden"}`.
+
+Keys are issued by [`POST /v1/binding/api-key`](#post-v1bindingapi-key). The
+plaintext secret is returned exactly once, at issue time; the list endpoint only
+ever returns `key_id` + fingerprint.
+
+### 3. `X-Actor` header
+
+`X-Actor` overrides the actor derived from the body. **Since v1.17.53 it is
+honoured on `GET` requests as well as `POST`** — before that, a `GET` route
+silently ignored it and resolved the actor from the query string / default.
+
+### Tier normalization
+
+`tier` accepts `public`, `source`, `private`, `repo`, and — in production —
+`admin`. `tier=admin` is **legal online** and is normalized to
+`tier=private` + `user_id=<the resolved actor's id>`. It is not a storage tier
+of its own; nothing is stored under a literal `admin` tier.
+
+### Session token exchange
+
+| Route | Body / query | Response | Errors |
+|---|---|---|---|
+| `POST /v1/auth/passcode` | body `passcode` | `{"ok": true, "token": "...", "expires_in": <int>}` | `401 bad_passcode`, `429 too_many_attempts` |
+| `GET /v1/auth/session` | — | `{"ok": true, "expires_in": <int>}` (or `{"ok": true, "loopback": true}` when the caller is on loopback) | — |
+| `POST /v1/auth/logout` | — | `{"ok": true}` | — |
+
+The passcode is never returned by any endpoint. It is compared in constant time
+and repeated wrong guesses are throttled per client, so online guessing is slower
+than offline guessing.
 
 ---
 
@@ -52,7 +173,7 @@ full pipeline. The relevant body fields per request:
 | Field | Required | Notes |
 |---|---|---|
 | `user` | always | The caller. Resolves to actor+role via `user_meta.role`. `admin` alias → `first_admin`. Unknown users → fail-closed as `first_admin` (with audit row). |
-| `tier` | optional | `public` (default), `source`, `private`, `repo`. |
+| `tier` | optional | `public` (default), `source`, `private`, `repo`. `admin` normalizes to `private` + actor id. |
 | `user_id` | when cross-user | For `tier=private`: filters which user's DB. Defaults to `user`. Cross-user reads require admin role; user role gets `403 cross_user_forbidden`. |
 | `repo_id` | when `tier=repo` | Hash of the git remote URL. See CHANGELOG v1.1.0. |
 
@@ -60,9 +181,14 @@ full pipeline. The relevant body fields per request:
 
 | Status | `error` | Meaning |
 |---|---|---|
+| 401 | `passcode_required` | Global passcode gate: no session token / key presented |
+| 401 | `invalid_api_key` | Bearer key unknown or revoked |
+| 401 | `acl_unresolved` | ACL context could not be built (see `/v1/context`, `/v1/classify`) |
 | 403 | `permission_denied` | `astor_check_*` from downstream code raised (e.g. user → source tier) |
 | 403 | `cross_user_forbidden` | Cross-user access attempted by a `user` role |
 | 403 | `acl_init_failed` | `astor_init_acl` itself failed (bad tier / missing user_id for private) |
+| 403 | `acl_denied` | Knowledge-page / graph-recall ACL rejection |
+| 403 | `admin_only` / `admin required` | Endpoint requires admin role |
 
 ---
 
@@ -86,27 +212,93 @@ Write a fact through `bus` (canonical store) + `forge` (extraction) +
 | `text` | yes | — | The fact to remember |
 | `user` | no | `admin` | Caller id (resolves role from user_meta) |
 | `mode` | no | `auto` | Extraction mode (see above) |
-| `tier` | no | `public` | `public`/`source`/`private`/`repo` |
+| `tier` | no | `public` | `public`/`source`/`private`/`repo` (`admin` → `private`+actor) |
+| `tier_hint` | no | — | Advisory tier hint; server validates and may reject |
 | `scope` | no | `long_term` | `long_term`/`short_term`/`profile`. `profile` auto-routes to `private`. |
 | `user_id` | when private | `user` | Target user (cross-user requires admin) |
 | `repo_id` | when `tier=repo` | — | Per-repo isolation (MemoraX pattern) |
 | `mirror_to_source` | no | `false` | Admin-only. If `tier=public` + `true`, also writes to `source` tier |
+| `kind` | no | — | Fact kind (e.g. `lesson`, `failure_pattern`, `mental_model`) |
+| `importance` | no | — | 0..1 |
+| `confidence` | no | — | 0..1 |
+| `tags` | no | — | List of tags |
+| `session_id` | no | — | Groups facts of one session (see `/v1/fact/<id>` `neighbours`) |
+| `platform`, `chat_id` | no | `''` | Channel provenance |
+| `entities` | no | — | Pre-extracted entities |
+| `metadata` | no | — | Free-form JSON |
+| `event_time` / `event_ts` | no | — | Bitemporal event timestamp |
+| `outcome` | no | — | Experience outcome (`success`/`partial`/`failure`/`neutral`) |
+| `success_signal` | no | — | Marks a success experience |
+| `visibility` / `visibility_hint` | no | — | Shared-tier visibility control; server re-judges |
+| `pii_policy`, `pii_scan` | no | — | PII gate control |
+| `behavior_class` | no | — | Validated; invalid → `400 invalid_behavior_class` |
+| `capture_intent` | no | — | Why the caller is writing |
+| `coref_resolve`, `coref_window` | no | `false`, `10` | Coreference resolution over the last N facts |
+| `explicit`, `evidence_quote`, `source_ref`, `source_hash` | no | — | Provenance / evidence fields |
+| `provenance_kind`, `provenance_agent` | no | — | Provenance edge metadata |
+| `filter_noise` | no | — | Drop low-signal facts before promote |
+| `async_write` | no | — | Return **202** with a queued status instead of blocking |
+| `async_embed` | no | — | Enqueue embedding; response carries `async_embed_jobs` |
+| `debug_timing` | no | — | Adds `w_stages_ms` stage timings to the response |
 
 **Response 200**
 
 ```json
 {
+  "event_id": 4567,
   "fact_ids": [123],
   "count": 1,
-  "event_id": 4567,
-  "scope": "long_term",
   "tier": "public",
-  "mirrored": []
+  "scope": "long_term",
+  "mirrored": [],
+  "dedup": false,
+  "stable_id": "...",
+  "entities_per_fact": [0],
+  "success_experience_ids": [],
+  "coref_resolutions": [],
+  "invalidated": [],
+  "experience_id": null,
+  "experience_deduped": false,
+  "experience_occurrence": 0,
+  "server_resolved_tier": "public",
+  "async_embed": false,
+  "async_embed_jobs": 0,
+  "effective_user_id": "admin",
+  "visibility_report": {},
+  "routed_to_private": false,
+  "w_stages_ms": {},
+  "related_lessons": [
+    {
+      "fact_id": 9021,
+      "content": "When the embed queue stalls, replay before restarting…",
+      "kind": "lesson",
+      "similarity": 0.812,
+      "tier": "public"
+    }
+  ]
 }
 ```
 
-**Errors**: `400 text required`, `400 invalid scope`, `400 tier=repo requires repo_id`,
-`403 permission_denied` (user → source tier), `403 acl_init_failed`.
+`related_lessons` (server.py L5825-5830) is a **write-time lesson surfacing**:
+
+- At most **2** entries, ordered by `similarity` descending.
+- Drawn from rows with `kind IN ('lesson','failure_pattern')` and `tombstoned=0`,
+  across every scope returned by `_meta_recall_tiers(tier, user)`.
+- Each entry carries `fact_id`, `content` (**truncated to 300 chars**), `kind`,
+  `similarity` (rounded to 3 decimals) and `tier`.
+- The fact(s) just written and any `source` mirror rows are **excluded**.
+- Any exception inside the lookup degrades the field to `[]` — the write itself
+  always succeeds.
+
+**Response 202** (async write): `{"event_id", "fact_ids", "count", "tier", "scope",
+"async_write": true, "status", "detail", "server_resolved_tier", "latency_ms",
+"effective_user_id"}`.
+
+**Errors**: `400 text required`, `400 invalid scope`, `400 invalid_tier`,
+`400 invalid_tier_hint`, `400 invalid_behavior_class`, `400 invalid_agent_context`,
+`400 tier=repo requires user=<repo_id> or repo_id=<id>`, `403 permission_denied`
+(user → source tier), `403 cross_user_forbidden`, `403 acl_init_failed`,
+`409 cross_channel_inconsistency`, `409 pii_blocked`.
 
 ---
 
@@ -119,18 +311,39 @@ Recall similar facts via hybrid vector + BM25 search.
 | Field | Required | Default | Notes |
 |---|---|---|---|
 | `query` | yes | — | Free-form query string |
+| `user` | no | — | Filter by user_id |
+| `user_id` | when private | `user` | Filter to one user's private DB |
 | `top_k` | no | 5 | Number of results |
 | `tier` | no | `public` | Recall target tier |
-| `user_id` | when private | `user` | Filter to one user's private DB |
+| `repo_id` | when `tier=repo` | — | Repo scope |
+| `kinds` | no | — | Restrict to these fact kinds |
+| `memory_class` | no | — | List or comma-separated string (v1.14.74 Hindsight ACL) |
+| `routing_strategy` | no | `auto` | v1.16.54. `auto` \| `graph` \| `dense` \| `hybrid`. `auto` uses `nest.retrieval_router.choose_route()` on query features; `hybrid` is the v1.10.9 back-compat baseline |
 | `hybrid` | no | `true` | Use both vector (60%) + BM25 (40%); set `false` for pure vector |
-| `bm25_weight` | no | 0.4 | Override hybrid weight |
-| `vec_weight` | no | 0.6 | Override hybrid weight |
-| `mmr_lambda` | no | 0.7 | v1.15.33 (Ship M): MMR diversity/diversity trade-off. Clamped [0.0, 1.0]. 1.0 = pure relevance (no MMR); 0.5 = balanced. Override via `ASTOR_MMR_LAMBDA` env. Set `ASTOR_MMR=0` to disable MMR entirely. |
-| `hyde` | no | `false` | v1.15.34 (Ship O): Enable HyDE (hypothetical document embeddings) for short queries (<8 tokens). Accepts `true`/`false`. Override via `ASTOR_HYDE=1` env. Requires `OPENAI_API_KEY` or `OPENROUTER_API_KEY` for the LLM call. |
-| `missing_hint` | no | — | v1.15.0 (Ship A): Extra evidence-gap hint to expand query for BM25/vector. E.g. `"user timezone"` if the answer should mention timezone but query is short. |
-| `entity_filter` | no | — | v1.15.0 (Ship A): Restrict hits to facts containing any of these entity names. |
-| `peer_fanout` | no | `false` | v1.15.24 (Ship H): PPS auto-trigger. `true` → fan out to eligible peers when local empty. |
-| `level` | no | `L2` | v1.17.30: progressive loading. `L0` → one-sentence abstract, `L1` → abstract + digest, `L2` → full text. Each result also carries `abstract`, `overview`, `level_text` and `level`. `content` always stays the full text, so `level` only changes `level_text`. |
+| `bm25_weight` / `vec_weight` | no | 0.4 / 0.6 | Override hybrid weight |
+| `use_rrf`, `rrf_k` | no | — | Reciprocal-rank fusion instead of weighted sum |
+| `mmr_lambda` | no | 0.7 | v1.15.33 (Ship M): MMR diversity/relevance trade-off, clamped [0,1]. 1.0 = pure relevance. Env `ASTOR_MMR_LAMBDA`; `ASTOR_MMR=0` disables MMR |
+| `rerank` | no | `null` | Optional rerank stage |
+| `hyde` | no | `false` | v1.15.34 (Ship O): HyDE for short queries (<8 tokens). Env `ASTOR_HYDE=1`. Needs `OPENAI_API_KEY` or `OPENROUTER_API_KEY` |
+| `missing_hint` | no | — | v1.15.0 (Ship A): evidence-gap hint used to expand the BM25/vector query |
+| `entity_filter` | no | — | v1.15.0 (Ship A): restrict hits to facts containing any of these entity names |
+| `topic` / `topics` / `topics_str` | no | — | Topic boost inputs |
+| `topic_boost_factor` | no | 1.10 | Multiplier applied to on-topic hits |
+| `wing` | no | — | Memory-palace wing filter; must be a string |
+| `session_id` | no | — | Restrict to one session |
+| `consult` | no | — | Force the consult (success/failure/lesson) path |
+| `intent` | no | — | Caller-declared intent |
+| `query_timestamp`, `since_ts`, `until_ts` | no | — | Time scoping |
+| `time_parse` | no | `true` | Parse natural-language time expressions in the query |
+| `time_boost`, `time_boost_days`, `time_boost_factor` | no | `true`, 7, 1.10 | Recency boost |
+| `recall_aware_decay` | no | `true` | Decay scores by prior recall frequency |
+| `query_rewrite`, `query_rewrite_min_hits` | no | `true`, 2 | Rewrite the query when the first pass returns too few hits |
+| `query_adaptive` | no | `true` | Adapt weights to the query shape |
+| `token_budget` | no | `null` | Cap the total returned token count |
+| `include_episodes` | no | — | Also return linked episodes |
+| `expected_source_hashes` | no | — | Provenance verification |
+| `peer_fanout` | no | `false` | v1.15.24 (Ship H): PPS auto-trigger. `true` → fan out to eligible peers when local recall is empty |
+| `level` | no | `L2` | v1.17.30 progressive loading. `L0` → one-sentence abstract, `L1` → abstract + digest, `L2` → full text. Each result carries `abstract`, `overview`, `level_text`, `level`; `content` always stays the full text |
 
 **Response 200**
 
@@ -149,17 +362,49 @@ Recall similar facts via hybrid vector + BM25 search.
       "confidence": 0.9,
       "importance": 0.85,
       "tags": null,
-      # v1.2.1: structured fields (A-MEM pattern). Empty defaults for
-      # pre-v1.2.1 facts. `keywords` is a JSON array of 3-7 keywords
-      # extracted at write time (LLM or regex). `context` is a 1-2 sentence
-      # summary. The keyword Jaccard boost in hybrid_merge uses these to
-      # improve ranking when embeddings miss keyword-level intent.
       "keywords": ["coffee", "dark-roast", "preference"],
       "context": "User stated preference for dark roast coffee over light."
     }
-  ]
+  ],
+  "conflicts": [],
+  "conflict_note": null,
+  "pending_count": 0,
+  "dropped_tombstoned": 0,
+  "dropped_oversize": 0,
+  "intent": null,
+  "top_hit_score": 0.85,
+  "routing_decision": {"strategy": "hybrid", "reason": "..."},
+  "recall_aware_decay": true,
+  "meta_recall": {"triggered": true, "injected_count": 2},
+  "peer_dispatched": false,
+  "peer_count": 0,
+  "peer_results": [],
+  "peer_per_peer": [],
+  "peer_local_error": null,
+  "query_rewrite_used": false,
+  "tiers_searched": ["public"],
+  "missed_tiers": [],
+  "time_boost_applied": false,
+  "time_scoped": false,
+  "time_fell_back": false,
+  "topic_boost_applied": false,
+  "topics_used": []
 }
 ```
+
+`meta_recall` (server.py L8845-8848) reports whether the meta-recall injection
+fired for this query:
+
+```json
+{"triggered": true, "injected_count": 2}
+```
+
+**`injected_count` counts only the `_meta` (patterns) channel.** Lessons, mental
+models and knowledge pages injected by the same pass are *not* included in it, so
+`triggered: true` with `injected_count: 0` is a normal outcome.
+
+Cached / controller variants of the response also carry `cached`,
+`cache_age_s`, `recall_controller` and `routing_decision`.
 
 **v1.2.1 — keyword rerank**: When `hybrid=true` (default), the server
 loads `keywords` from each candidate canonical row + tokenizes the
@@ -179,7 +424,7 @@ hybrid (the boost contributes 0).
 now supports CJK + mixed-script queries. 28-entry Chinese synonym dict
 (健身↔锻炼, 八字↔四柱, RAG↔知识库, etc.) + CJK bi-gram fallback.
 Self-substitution guard prevents trivial variants. Gated by
-`ASTOR_EXPANSION=1` (default on); ASTOR_LLM_EXPAND=1 for LLM fallback.
+`ASTOR_EXPANSION=1` (default on); `ASTOR_LLM_EXPAND=1` for LLM fallback.
 
 **v1.15.32 (Ship L) — MMR diversity rerank**: After `hybrid_merge`,
 greedy MMR selection (Carbonell-Goldstein) evicts near-duplicate
@@ -194,9 +439,12 @@ Silent no-op without `OPENAI_API_KEY` / `OPENROUTER_API_KEY`.
 For full design rationale + eval deltas, see
 [`docs/recall-improvements.md`](recall-improvements.md).
 
+**Errors**: `400 query required`, `400 invalid_wing`,
+`400 wing_must_be_string`, `400 invalid_agent_context`.
+
 ---
 
-### `POST /v1/forget`  *(opt3-6)*
+### `POST /v1/forget`
 
 Forget a fact by ID or by content match. Always writes a `forget` row
 to `bus.audit_log` with the full `old_state` snapshot (for opt6
@@ -211,7 +459,8 @@ versioning / undo). Supports **dry-run** to preview what would happen.
   "tier": "private",
   "fact_id": 123,
   "tombstone_only": true,   // false = hard-delete (also wipes embeddings)
-  "dry_run": false           // true = no mutation, just preview
+  "dry_run": false,         // true = no mutation, just preview
+  "reason": "user asked"    // optional, audit-logged
 }
 
 // Mode 2: content match (BM25 best-hit)
@@ -225,6 +474,8 @@ versioning / undo). Supports **dry-run** to preview what would happen.
   "dry_run": false
 }
 ```
+
+`repo_id` is accepted when `tier=repo`.
 
 **Strategy**
 
@@ -241,11 +492,9 @@ versioning / undo). Supports **dry-run** to preview what would happen.
 
 ```json
 // Normal:
-{
-  "forgotten": [
-    {"fact_id": 123, "score": 1.0, "content_preview": "...", "tombstone_only": true}
-  ]
-}
+{"forgotten": [
+  {"fact_id": 123, "score": 1.0, "content_preview": "...", "tombstone_only": true}
+]}
 
 // Dry run:
 {
@@ -266,7 +515,11 @@ versioning / undo). Supports **dry-run** to preview what would happen.
 ```
 
 **Errors**: `400 fact_id or query required`, `404 fact_id N not found`,
-`403 permission_denied`, `500 bus tombstone/delete failed`.
+`403 cross_user_forbidden`, `403 permission_denied`,
+`500 bus tombstone/delete failed`.
+
+A non-admin caller can only forget facts they own; forgetting another
+user's fact returns `403 cross_user_forbidden`.
 
 **Tombstone vs hard-delete**:
 - `tombstone_only: true` → row stays in `bus.memory_canonical` with
@@ -276,6 +529,138 @@ versioning / undo). Supports **dry-run** to preview what would happen.
   `nest`, `lex`. Cannot be restored. Use for GDPR / right-to-be-forgotten.
 
 ---
+
+### `POST /v1/read/multi`
+
+Cross-tier parallel recall. Runs the same query against multiple
+`(tier, user_id)` scopes in parallel, re-ranks by combined score, and
+returns a single merged list. The primary recall path for callers whose
+identity spans both `public` (agent's shared knowledge) and
+`private_<self>`.
+
+**Body**
+
+```jsonc
+{
+  "query": "user preferences",
+  "top_k": 10,
+  "hybrid": true,
+  "scopes": [
+    {"tier": "public", "user_id": null, "weight": 0.5},
+    {"tier": "private", "user_id": "alice", "weight": 1.0}
+    // omit `scopes` to use default (public 0.5 + private/<caller> 1.0)
+  ],
+  "level": "L0"  // optional: L0 | L1 | L2, same as /v1/read
+}
+```
+
+`relevance` is also accepted (v1.17.x relevance override).
+
+**Response 200**
+
+```json
+{
+  "count": 7,
+  "results": [
+    {"fact_id": 359, "score": 0.92, "tier": "private", "user_id": "alice", "...": "..."},
+    {"fact_id": 12,  "score": 0.71, "tier": "public",  "user_id": null,   "...": "..."}
+  ],
+  "scopes_searched": ["public/_", "private/alice"],
+  "peer_dispatched": false,
+  "peer_count": 0,
+  "peer_results": [],
+  "peer_per_peer": [],
+  "peer_local_error": null
+}
+```
+
+Z-score normalization is applied per scope before merging, so heavier
+weights can pull up lower-ranked hits in their scope.
+
+**Errors**: `400 query required`.
+
+---
+
+### `POST /v1/classify`
+
+Server-side tier decision based on `user_meta` + LOCK rules.
+
+**Body**: `text` (required), `hint_user`, `allow_public` (default `false`).
+
+**Response 200**
+
+```json
+{
+  "tier": "public",
+  "source": "safe_default",
+  "confidence": 0.6,
+  "reasoning": "...",
+  "user_id": "admin",
+  "rule": {"...": "..."}
+}
+```
+
+Decision priority:
+1. If `hint_user` (or the caller's `user_id`) is a `trusted_agent` in
+   `user_meta` → use `user_meta.default_tier` (confidence 0.95).
+2. Otherwise evaluate against LOCK rules seeded into the public-tier bus DB; the
+   highest-priority match wins (confidence 0.8). `rule_ship` is a meta-tier that
+   maps to `public` storage.
+3. Otherwise → `public` with `source='safe_default'`.
+
+**Errors**: `400 text required`, `401 acl_unresolved`.
+
+---
+
+### `GET /v1/context`
+
+Return the resolved identity for the caller. Companion to the MCP
+`astor_context` tool.
+
+**Response 200**
+
+```json
+{
+  "actor": "admin",
+  "role": "admin",
+  "user_id": "admin",
+  "default_tier": "public",
+  "trusted_agent": true
+}
+```
+
+`default_tier` and `trusted_agent` are admin-only fields. LOCK-rule prefetch
+lives in the MCP `astor_lock_rules` tool; REST callers should use
+`/v1/read/multi?tag=LOCK` instead — keeping the two paths separate avoids a
+synchronous recall on every REST handshake.
+
+**Errors**: `401 acl_unresolved`.
+
+---
+
+### `GET /v1/identity`
+
+This server's own identity, for the dashboard and for sharing with other astor
+nodes for PPS public search.
+
+**Response 200**
+
+```json
+{
+  "peer_id": "astor:<32-hex>",
+  "public_key_fingerprint": "<first 16 chars of the public key>",
+  "public_endpoint": "https://<your-host>/",
+  "friend_code": "..."
+}
+```
+
+The internal `_peer_id` dict returned by `init_identity()` contains the private
+key and is **never** serialized wholesale — only `_peer_id['peer_id']` is
+extracted.
+
+---
+
+## Facts (`/v1/fact/*`)
 
 ### `GET /v1/fact/<id>`  *(v1.17.30)*
 
@@ -303,7 +688,16 @@ is how you get the original text back.
     "level_text": "what the requested level renders",
     "level": "L0",
     "session_id": "doc-2026-09-13",
-    "neighbours": [{"fact_id": 11932, "abstract": "..."}]
+    "neighbours": [{"fact_id": 11932, "abstract": "..."}],
+    "kind": "system_event",
+    "confidence": 0.9,
+    "importance": 0.85,
+    "tags": null,
+    "namespace": "/tenant/admin/actor/discord:.../project/...",
+    "tier": "public",
+    "memory_class": "episodic",
+    "entities": [{"value": "Hermes", "type": "person"}],
+    "scope_type": "long_term"
   }
 }
 ```
@@ -311,104 +705,1203 @@ is how you get the original text back.
 `neighbours` are the other facts of the same session — a retrieval result
 carries its surroundings, not just the row that matched.
 
-**Response 404** — the fact is not in any readable scope.
+**Response 404** — `{"error": "not_found", "detail": "..."}`: the fact is not in
+any readable scope. **403** when the tier is not readable.
 
-### `POST /v1/read/multi`  *(opt3-6)*
+---
 
-Cross-tier parallel recall. Runs the same query against multiple
-`(tier, user_id)` scopes in parallel, re-ranks by combined score, and
-returns a single merged list. The primary recall path for callers whose
-identity spans both `public` (agent's shared knowledge) and
-`private_<self>`.
+### `POST /v1/fact/<id>/set_status`  *(v1.16.68 Ship B #1)*
+
+Flip a fact between `active` / `inactive` / `archived` without deleting it.
+
+**Body**: `status` (required, one of `active` \| `inactive` \| `archived`),
+`reason` (optional, default `''`, audit-logged).
+
+Use case: user says "I don't drink coffee anymore". Instead of deleting the old
+"user likes coffee" fact, call this with `status='inactive'` so the old fact stays
+in recall as `⚠[INACTIVE] [EVIDENCE] user likes coffee [/EVIDENCE]` — the LLM sees
+both the old AND the current preference and can reason about the change.
+
+**Response 200**
+
+```json
+{"fact_id": 359, "status": "inactive", "updated_tiers": ["public"], "ok": true}
+```
+
+**Errors**: `400 invalid_status`, `404 fact_not_found`, `500 set_status_failed`.
+
+---
+
+### `POST /v1/fact/<id>/distill`
+
+Distill a private fact into a shareable "commons" fact by stripping tool results
+and noise. **Admin only** — it spends the operator's LLM key.
+
+**Body**: `keep_tool_results` (default `3`).
+
+**Response 200**
+
+```json
+{
+  "new_fact_id": 12345,
+  "source_fact_id": 359,
+  "cleaned_text": "...",
+  "removed_segments": ["..."],
+  "distill_report": {"...": "..."},
+  "visibility": "public",
+  "provenance_kind": "distilled"
+}
+```
+
+**Errors**
+
+| Status | `error` | Meaning |
+|---|---|---|
+| 403 | `distill requires admin` | caller is not admin |
+| 403 | `can_only_distill_own_facts` | `distill_auto` on someone else's fact |
+| 404 | `fact_not_found` | no such fact in scope |
+| 409 | `already_distilled` | this fact was already distilled |
+| 409 | `source_already_commons` | the source fact is already in the shared tier |
+| 422 | `distill_empty` | nothing survived the cleaning pass |
+| 422 | `distill_opt_check_failed` / `distill_opt_in_not_set` | the target user has not opted in |
+| 500 | `write_failed` | promote failed |
+| 503 | `astor_init_acl required` | ACL init failed |
+
+---
+
+### `POST /v1/fact/<id>/distill_auto`
+
+Same handler and response shape as `/distill`, but the ACL gate is
+**user-self** rather than admin: a user with `distill_opt_in=1` (see
+[`POST /v1/admin/user/<user_id>/toggle_distill`](#post-v1adminuseruser_idtoggle_distill))
+may distill **their own** facts into commons. Attempting another user's fact
+returns `403 can_only_distill_own_facts`.
+
+---
+
+### `GET /v1/fact/<id>/provenance`  *(opt3-6)*
+
+Get the full ancestry tree (parents → grandparents → ...) for a fact.
+
+**Query params**
+
+| Param | Default | Notes |
+|---|---|---|
+| `tier` | `public` | Which tier DB to read |
+| `user_id` | — | Filter when `tier=private` |
+| `max_depth` | 8 | Stop at this ancestor depth |
+
+**Response 200**
+
+```json
+{
+  "fact_id": 71,
+  "nodes": [
+    {"id": 71, "kind": "fact", "content_preview": "...", "depth": 0, "agent": "user"},
+    {"id": 42, "kind": "event", "depth": 1, "agent": "forge.regex_v2"},
+    {"id": 38, "kind": "event", "depth": 2, "agent": "discord.DM"}
+  ],
+  "edges": [
+    {"from": 71, "to": 42, "kind": "extracted"},
+    {"from": 42, "to": 38, "kind": "observed"}
+  ],
+  "max_depth_reached": 2
+}
+```
+
+**Errors**: `404` when the fact does not exist in that tier.
+
+---
+
+### `GET /v1/fact/<id>/lineage`  *(opt3-6)*
+
+Get the **descendant** tree (children, grandchildren, ...). Useful for
+"what did this conversation produce?" queries.
+
+Same params/response shape as `/provenance`, just the direction is
+flipped.
+
+---
+
+### `GET /v1/fact/<id>/graph.dot`  *(opt3-6)*
+
+Render the provenance graph as **Graphviz DOT** for visual inspection.
+Pipe through `dot -Tpng` to get a PNG.
+
+**Query params**
+
+| Param | Default | Notes |
+|---|---|---|
+| `direction` | `both` | `up` (parents), `down` (children), `both` |
+| `tier` | `public` | Which tier DB to read |
+| `user_id` | — | When `tier=private` |
+| `max_depth` | 6 | Traversal depth |
+
+**Response 200** with `Content-Type: text/vnd.graphviz`:
+
+```dot
+digraph provenance {
+  71 [label="fact 71: ..."];
+  42 [label="event 42\nforge.regex_v2"];
+  38 [label="event 38\ndiscord.DM"];
+  71 -> 42 [label="extracted"];
+  42 -> 38 [label="observed"];
+}
+```
+
+**Errors**: `404` if `fact_id` doesn't exist in that tier.
+
+---
+
+### `POST /v1/fact/<id>/provenance`  *(opt3-6)*
+
+Record a new provenance edge. **Admin only.** Useful when a tool / skill wants to
+declare "I derived fact X from facts A and B".
 
 **Body**
 
-```jsonc
+```json
 {
-  "query": "user preferences",
-  "top_k": 10,
-  "hybrid": true,
-  "scopes": [
-    {"tier": "public", "user_id": null, "weight": 0.5},
-    {"tier": "private", "user_id": "alice", "weight": 1.0}
-    // omit `scopes` to use default (public 0.5 + private/<caller> 1.0)
-  ],
-  "level": "L0"  // optional: L0 | L1 | L2, same as /v1/read
+  "parents": [42, 38],
+  "kind": "extracted",      // free-form: extracted, derived, merged, observed, ...
+  "agent": "forge.regex_v2",
+  "depth": 1,                // optional override
+  "tier": "public",
+  "user_id": null
 }
 ```
 
 **Response 200**
 
 ```json
+{"recorded": 1, "edges_added": 2, "audit_id": 89}
+```
+
+**Errors**: `403 cross_user_forbidden`.
+
+---
+
+### `GET /v1/fact/<id>/versions`  *(opt3-6)*
+
+List all stored versions of a fact (snapshots taken at each write /
+forget / restore event). Useful for "what did this fact used to say?"
+
+**Query params**: `tier` (default `public`), `user_id`.
+
+**Response 200**
+
+```json
 {
-  "count": 7,
-  "results": [
-    {"fact_id": 359, "score": 0.92, "tier": "private", "user_id": "alice", ...},
-    {"fact_id": 12,  "score": 0.71, "tier": "public",  "user_id": null,   ...}
+  "fact_id": 71,
+  "tier": "public",
+  "user_id": null,
+  "version_count": 3,
+  "versions": [
+    {
+      "version": 3, "ts": "2026-08-16T...", "actor": "restore_v1",
+      "target_state": "current", "reason": "restore from v1",
+      "old_state": null
+    },
+    {
+      "version": 2, "ts": "2026-08-15T...", "actor": "rest_api",
+      "target_state": "current", "reason": "edit",
+      "old_state": {"columns": {"content": "old text"}, "tier": "public"}
+    }
   ]
 }
 ```
 
-Z-score normalization is applied per scope before merging, so heavier
-weights can pull up lower-ranked hits in their scope.
+`old_state` is the full JSON snapshot of the row before this version
+became current. **Errors**: `404`.
 
 ---
 
-## Reflection orchestrator  *(v1.2.2 — 2026-08-16)*
+### `POST /v1/fact/<id>/restore`  *(opt3-6)*
 
-Episodic consolidation pipeline (EverOS `memory/reflection/` pattern,
-simplified for astor's SQLite stack). Finds clusters of similar
-canonical facts in a tier, merges them into a single winner, and
-tombstones losers. Frees recall from noisy duplicates + reduces audit
-trail bloat.
-
-### `POST /v1/reflection/run`  *(v1.2.2)*
-
-Run the reflection pipeline. **First_admin only** — destructive
-(can rewrite many rows at once).
+Restore a fact to a previous version, or preview what restore would do.
+`first_admin` only. Never destructive — it creates a new revision pointing back.
 
 **Body**
 
+```json
+{
+  "tier": "public",
+  "user_id": null,
+  "target_state": "preview"   // or "current" to commit
+}
+```
 
+**Response 200** (preview)
+
+```json
+{
+  "preview": true,
+  "would_restore_from": {"version": 2, "content": "...", "ts": "..."},
+  "current_state": {"content": "...", "ts": "..."},
+  "diff": {"fields_changed": ["content", "confidence"]}
+}
+```
+
+**Response 200** (commit)
+
+```json
+{
+  "preview": false,
+  "restored_to": {"version": 2, "content": "..."},
+  "audit_id": 110,
+  "new_version": 4
+}
+```
+
+**Errors**: `403 restore requires admin`.
+
+---
+
+## Visibility + distill governance
+
+### `POST /v1/visibility/check`
+
+Would this text land in the shared tier, and if not, what blocks it. The feedback
+loop for a caller that has its own LLM: an agent that wants to publish an
+abstraction asks first — "does this read as private, and which signal fired?" —
+then rewrites until it passes. Deterministic, and nothing about the stored facts
+is revealed: the text belongs to the caller.
+
+**Body**: `text` (required), `kind`, `user`, `user_id`.
 
 **Response 200**
 
+```json
+{
+  "visibility": "private",
+  "reason": "pii:email",
+  "signals": [{"signal": "pii", "detail": "email"}],
+  "override_allowed": false,
+  "kind": "lesson"
+}
+```
 
+**Errors**: `400 text is required`.
 
-**Pipeline** (Select → Merge → Deprecate):
-1. **Select** — group facts by (kind, scope_type); cluster facts sharing
-   ≥3 distinctive tokens (length ratio ≤ 2x as sanity check).
-2. **Merge** — for each cluster, pick the winner (highest importance,
-   then most recent, then highest confidence, then lowest id); compose
-   merged content by joining distinct member content with `
 ---
-`.
-3. **Deprecate** — tombstone all losers (`tombstoned=1`); write audit row
-   per deprecation with full `old_state` JSON.
 
-**Errors**: `403 reflection_run requires first_admin`.
+### `POST /v1/visibility/abstract`
 
-**Idempotency**: second run returns 0 clusters (losers are tombstoned
-and filtered out by the SQL query). Safe to invoke weekly via cron.
+Propose a shareable abstraction of a private note. **Admin only** — it spends the
+operator's LLM key. The proposal is judged by the same rules that guard the write
+path before it is returned, so what comes back is either a text that would pass or
+a refusal. The LLM proposes; the rules dispose.
 
-### When to use
+**Body**: `text` (required). Header `X-Astor-Agent` identifies the calling agent.
 
-- **Weekly cron**: `am reflection run --tier=public --max-clusters=200` on
-  weekly-<user_d> 03:00 UTC (evergreen; keeps public tier tidy).
-- **Post-migration**: after importing legacy data, run once per tier to
-  collapse near-duplicates.
-- **Per-tier blast control**: run public, source, admin separately.
+**Response 200** — `<!-- TODO verify: exact response key set; the handler returns a
+variable `res` rather than a literal dict. -->
 
-### CLI equivalent
+**Errors**: `400 text is required`, `403 abstract requires admin`,
+`503 astor_init_acl required`.
 
+---
 
+### `POST /v1/admin/user/<user_id>/toggle_distill`  *(v1.16.30)*
 
-### Retrieval impact
+Admin enables/disables `distill_opt_in` for a user. When a user has
+`distill_opt_in=1`, they can call `/v1/fact/{id}/distill_auto` on their **own**
+facts to extract method/flow patterns into commons.
 
-Losers are NOT deleted; they remain queryable via
-`/v1/fact/<id>/provenance` for audit purposes but drop out of standard
-recall (`/v1/read` filters `tombstoned=0`). You can restore a loser
-later via the existing `/v1/fact/<id>/restore` endpoint if needed.
+**Body**: `allow_distill` (bool, required).
+
+**Response 200**
+
+```json
+{"user_id": "alice", "distill_opt_in": 1}
+```
+
+**Errors**: `400 allow_distill_must_be_bool`, `403 admin_only`,
+`404 user_not_found`, `500 toggle_failed`, `503 astor_init_acl required`.
+
+---
+
+## Episodes (`/v1/episode/*`)
+
+Episodes store raw conversation text plus the fact ids derived from it.
+
+### `POST /v1/episode`
+
+**Body**
+
+| Field | Required | Default |
+|---|---|---|
+| `raw_text` | yes | — |
+| `text` | no | — |
+| `tier` | no | `public` |
+| `user_id` | no | — |
+| `session_id` | no | — |
+| `entities` | no | — |
+| `derived_fact_ids` | no | — |
+
+**Response 201**
+
+```json
+{"episode_id": 77, "tier": "public", "raw_text_len": 1234}
+```
+
+**Errors**: `400 raw_text required`.
+
+---
+
+### `GET /v1/episode/<id>`
+
+**Query**: `tier` (default `public`), `user_id`.
+
+**Response 200** — the episode row. <!-- TODO verify: exact key set; handler
+returns the DB row (`ep`) directly. -->
+
+**Errors**: `404 episode not found`.
+
+---
+
+### `GET /v1/episode/list`
+
+**Query**
+
+| Param | Default |
+|---|---|
+| `tier` | `public` |
+| `user_id` | — |
+| `namespace` | — |
+| `user_id_filter` | — |
+| `session_id` | — |
+| `limit` | 20 |
+| `offset` | 0 |
+
+**Response 200**
+
+```json
+{"count": 2, "episodes": [{"...": "..."}]}
+```
+
+---
+
+### `GET /v1/episode/by_fact/<fact_id>`
+
+**Query**: `tier` (default `public`), `user_id`.
+
+**Response 200**
+
+```json
+{"count": 1, "fact_id": 359, "episodes": [{"...": "..."}]}
+```
+
+---
+
+### `POST /v1/episode/link`
+
+**Body**: `episode_id` (int, required), `fact_id` (int, required),
+`tier` (default `public`), `user_id`.
+
+**Response 200**
+
+```json
+{"ok": true, "episode_id": 77, "fact_id": 359}
+```
+
+**Errors**: `400 episode_id and fact_id required (int)`.
+
+---
+
+## Skills (`/v1/skill/*`)
+
+### `GET /v1/skill`
+
+**Query**: `tag`.
+
+**Response 200**
+
+```json
+{"count": 3, "tag": null, "skills": [{"...": "..."}]}
+```
+
+---
+
+### `GET /v1/skill/<name>`
+
+**Response 200**
+
+```json
+{"name": "weekly-recap", "description": "...", "tags": ["..."], "version": "1.0"}
+```
+
+**Errors**: `404 skill not found`.
+
+---
+
+### `POST /v1/skill/<name>/invoke`
+
+**Body**: `tier` (default `public`), `context`, `user_id`.
+
+**Response 200** — <!-- TODO verify: exact response shape; handler returns the
+skill runner's `result` object directly. -->
+
+---
+
+### `POST /v1/skill/chain`
+
+**Body**: `skills` (non-empty list, required), `tier` (default `public`),
+`context`, `stop_on_error` (default `false`), `user_id`.
+
+**Response 200**
+
+```json
+{
+  "count": 3,
+  "ok_count": 2,
+  "results": [{"skill": "a", "ok": true, "...": "..."}]
+}
+```
+
+**Errors**: `400 body.skills must be a non-empty list`.
+
+---
+
+### `POST /v1/skill/recommend`
+
+Recommend skills for a task, plus the facts and success patterns that support the
+recommendation.
+
+**Body**: `task` (required), `platform` (default `muse`), `chat_id` (default `''`),
+`tier` (default `public`), `user_id`.
+
+**Response 200**
+
+```json
+{
+  "task": "...",
+  "platform": "muse",
+  "chat_id": "",
+  "recommended_skills": ["..."],
+  "relevant_facts_count": 4,
+  "success_patterns": [],
+  "user_preferences": [],
+  "tier_hint": "public",
+  "tip": "..."
+}
+```
+
+**Errors**: `400 task required`.
+
+---
+
+## Bitemporal
+
+Facts carry a validity window. Invalidating a fact sets `valid_until=NOW` and
+`invalidated_by=<replacement>`; recall can then exclude it without deleting the
+row.
+
+### `POST /v1/bitemporal/invalidate`
+
+**Body**: `fact_id` (int, required), `replaced_by_fact_id`, `tier`, `reason`.
+
+**Response 200** — <!-- TODO verify: exact response key set; handler returns the
+store's `result` object. -->
+
+**Errors**: `400 fact_id required (int)`.
+
+---
+
+### `GET /v1/bitemporal/lifecycle/<fact_id>`
+
+Return the full temporal lifecycle for one fact.
+
+**Query**: `tier`, `user_id`.
+
+**Response 200** — <!-- TODO verify: exact response key set; handler returns the
+lifecycle `info` object. -->
+
+**Errors**: `404 fact not found`.
+
+---
+
+### `POST /v1/bitemporal/active`
+
+Recall query that excludes invalidated facts.
+
+**Body**: `query` (required), `tier`, `user_id`, `namespace`, `top_k`.
+
+**Response 200**
+
+```json
+{"count": 3, "facts": [{"...": "..."}], "query": "..."}
+```
+
+**Errors**: `400 query required`.
+
+---
+
+### `POST /v1/bitemporal/cascade_forget`
+
+Cascade forget: tombstone + remove graph edges + clean entity refs.
+
+**Body**: `fact_id` (int, required), `tier`, `user_id`.
+
+**Response 200** — <!-- TODO verify: exact response key set; handler returns the
+store's `result` object. -->
+
+**Errors**: `400 fact_id required (int)`, `403 cross_user_forbidden`.
+
+---
+
+## Chat chunks (`/v1/chat/*`)
+
+### `POST /v1/chat/ingest`  *(v1.16.66 Ship P24 #1)*
+
+Ingest a raw conversation chunk.
+
+**Body**
+
+| Field | Required | Default |
+|---|---|---|
+| `namespace` | yes | — e.g. `private:<user>` or `public:lobby` |
+| `agent_id` | yes | — |
+| `window_id` | yes | — UUID of the parent conversation window |
+| `turns` | yes | — non-empty `list[{role, content}]` |
+| `role` | no | `mixed` (`user`\|`assistant`\|`mixed`\|`system`) |
+| `source` | no | `chat_session` |
+| `prefix` | no | `''` — pre-computed LLM context prefix |
+
+**Response 200**
+
+```json
+{"event_id": 991, "indexed": true, "status": "ok"}
+```
+
+When indexing fails the chunk is still stored:
+`{"event_id", "indexed": false, "index_error": "...", "status": "..."}`.
+
+**Errors**: `400 missing_required_fields`, `400 turns_must_be_nonempty_list`,
+`403 cross_user_forbidden`, `500 chunk_insert_failed`, `503 bus_unavailable`.
+
+---
+
+### `POST /v1/chat/recall`
+
+Context-aware chunk retrieval.
+
+**Body**: `query` (required), `namespace` (required), `user_id`, `top_k`
+(default 5), `max_age_days`, `include_turns` (default `true`).
+
+**Response 200**
+
+```json
+{
+  "results": [
+    {"event_id": 991, "similarity": 0.87, "prefix": "...", "turn_count": 6,
+     "ts": "...", "turns": [], "window_id": "..."}
+  ],
+  "count": 1,
+  "namespace": "public:lobby",
+  "fusion": {"...": "..."}
+}
+```
+
+**Errors**: `400 missing_required_fields`, `400 bad_max_age_days`,
+`500 recall_failed`, `503 embed_unavailable`.
+
+---
+
+### `POST /v1/chat/cluster/rebuild`  *(v1.16.68 Ship B #2)*
+
+Rebuild the `cluster_summary` table from `chat_chunks`: reads
+`chat_chunk_embeddings`, groups by time-gap, calls the LLM for a 2-sentence
+summary per cluster with more than one member, and persists.
+
+**Body**: `namespace` (required), `user_id`, `gap_minutes` (default 30),
+`max_clusters` (default 100, safety cap).
+
+**Response 200**
+
+```json
+{
+  "namespace": "public:lobby",
+  "gap_minutes": 30,
+  "clusters_total": 12,
+  "clusters_created": 12,
+  "skipped": 0,
+  "created": []
+}
+```
+
+**Errors**: `400 namespace_required`, `500 build_clusters_failed`.
+
+---
+
+### `POST /v1/chat/cluster/recall`
+
+Dense-search the cluster summaries.
+
+**Body**: `namespace` (required), `query` (required), `user_id`, `top_k`
+(default 5), `max_age_days`.
+
+**Response 200**
+
+```json
+{"results": [{"...": "..."}], "count": 2, "namespace": "public:lobby"}
+```
+
+Each result carries `member_event_ids` so the caller can pull the original chunks
+if a cluster looks promising (multi-hop navigation).
+
+**Errors**: `400 namespace_and_query_required`, `500 cluster_search_failed`,
+`503 embed_unavailable`.
+
+---
+
+## Structured recall surfaces
+
+### `GET /v1/mental_model`  *(Ship P1.1, v1.15.36)*
+
+Hindsight-style fixed-question answer sheet. Reads are **direct DB lookups** — no
+LLM, no vector search. Tier + `user_id` filtered like `/v1/read`.
+
+**Query**: `question` (the exact question), `tier` (default `public`), `user_id`.
+
+**Response 200**
+
+```json
+{
+  "found": true,
+  "tier": "public",
+  "mental_model": {"fact_id": 1, "question": "...", "answer": "...", "confidence": 0.9}
+}
+```
+
+**Response 404** — `{"found": false, "question": "...", "tier": "public"}`.
+
+**Errors**: `403 permission_denied`, `500 bus_init_failed`,
+`500 mental_model_op_failed`, `500 mental_model_module_missing`.
+
+---
+
+### `GET /v1/mental_model/list`
+
+**Query**: `tier` (default `public`), `user_id`.
+
+**Response 200**
+
+```json
+{"tier": "public", "mental_models": [], "enabled": true}
+```
+
+Same error set as `/v1/mental_model`.
+
+---
+
+### `GET /v1/knowledge_page`  *(Ship P3.1, v1.15.39)*
+
+**Query**: `slug` (required), `tier` (default `public`), `user_id`.
+
+**Response 200**
+
+```json
+{
+  "found": true,
+  "page": {"slug": "x", "title": "...", "body": "...", "parent_fact_ids": []},
+  "linked_facts": []
+}
+```
+
+When the knowledge-page module is disabled: `{"enabled": false}`.
+Not found: `{"found": false, "slug": "x", "tier": "public"}` (404).
+
+**Errors**: `400 slug query param required`, `403 acl_denied`,
+`500 knowledge_page_failed`, `500 knowledge_pages_module_missing`.
+
+---
+
+### `GET /v1/knowledge_page/list`
+
+**Query**: `tier` (default `public`), `user_id`.
+(v1.15.51 A2 fix: `source` tier bypasses the `user_id` filter.)
+
+**Response 200**
+
+```json
+{"enabled": true, "tier": "public", "count": 4, "pages": []}
+```
+
+**Errors**: `403 acl_denied`, `500 list_kp_failed`,
+`500 knowledge_pages_module_missing`.
+
+---
+
+### `POST /v1/knowledge_page/upsert`
+
+**Body**: `slug` (required), `title` (required), `body`, `tier`
+(default `public`), `user_id`, `parent_fact_ids`, `confidence`.
+
+**Response 200**
+
+```json
+{"ok": true, "fact_id": 4321, "slug": "x", "parent_fact_ids": [1, 2]}
+```
+
+**Errors**: `400 slug and title required`, `403 acl_denied`,
+`500 kp_upsert_failed`, `500 knowledge_pages_module_missing`.
+
+---
+
+### `GET /v1/graph_recall`  *(Ship P1.2, v1.15.37)*
+
+Pure SQL entity recall via `json_each` on `memory_canonical.entities_json`.
+Case-insensitive substring match on `entity.value`.
+
+**Query**: `entity` (required), `tier` (default `public`), `user_id`,
+`entity_types` (default `''`), `top_k` (default 20).
+
+**Response 200**
+
+```json
+{"entity": "Hermes", "tier": "public", "count": 3, "edges": [], "facts": []}
+```
+
+**Errors**: `400 entity query param required`, `403 acl_denied`,
+`500 graph_recall_failed`, `500 graph_recall_module_missing`.
+
+---
+
+### `GET /v1/graph_recall/entities`
+
+List top entities by fact count (pure SQL `GROUP BY` on `json_extract`).
+
+**Query**: `tier` (default `public`), `entity_type`, `limit` (default 50).
+
+**Response 200**
+
+```json
+{"tier": "public", "entity_type": "person", "limit": 50, "entities": []}
+```
+
+**Errors**: `403 acl_denied`, `500 list_entities_failed`,
+`500 graph_recall_module_missing`.
+
+---
+
+### `POST /v1/consult`
+
+Explicit success/failure/lesson lookup. Bypasses the consult-default gate (always
+fires meta-recall + lessons) and **skips the heavy vector recall path**.
+
+Workflow: an agent hits a problem → calls `/v1/consult` with the obstacle →
+astor returns top success_pattern + failure_pattern + lesson hits → the agent
+reads what worked before, what failed before, what was learned.
+
+**Body**: `query` (required), `user` (default `admin`), `tier` (default `public`),
+`top_k` (default 2 — **per kind**).
+
+**Response 200**
+
+```json
+{
+  "query": "...",
+  "tier": "public",
+  "success": [],
+  "failure": [],
+  "lesson": [],
+  "experience": [],
+  "counts": {"success": 0, "failure": 0, "lesson": 0, "experience": 0}
+}
+```
+
+**Errors**: `400 query required`, `500 consult_internal_error`.
+
+---
+
+### `POST /v1/precedent`
+
+Look up prior art for an operation that just failed.
+
+**Body**
+
+| Field | Required | Default | Notes |
+|---|---|---|---|
+| `operation` | no | `''` | what the agent was trying to do |
+| `error` | no | `''` | the failure text |
+| `tool` | no | `''` | the tool that failed |
+| `query` | no | — | use verbatim instead of the three fields above |
+| `user_id` | no | — | whose private tier to read |
+| `user` | no | — | caller |
+| `limit` | no | 5 | max hits |
+| `kinds` | no | — | list or comma-separated string |
+| `min_similarity` | no | 0.87 | drop weaker matches |
+| `peer_fanout` | no | node default | ask the peer network when local is empty |
+
+**Response 200** — <!-- TODO verify: exact response key set; handler returns the
+precedent module's `result` object. -->
+
+**Errors**: `500 precedent_failed`.
+
+---
+
+### `POST /v1/experience`
+
+Insert a new experience (OpenClaw self-improving pattern).
+
+**Body**
+
+| Field | Required | Default | Notes |
+|---|---|---|---|
+| `text` / `action_summary` | yes (one of) | — | what was tried |
+| `outcome` | no | `neutral` | `success` \| `partial` \| `failure` \| `neutral` |
+| `reflection` | no | `''` | why it succeeded / failed |
+| `next_step_hint` | no | `''` | what to do next time |
+| `trigger_keywords` | no | — | list, for retrieval matching |
+| `trigger_fact_ids` | no | — | list of int |
+| `context` | no | `''` | free text |
+| `user` / `actor` | no | `admin` | caller |
+| `tier` | no | `private_<actor>` | `public` \| `source` \| `private_<user>` |
+| `source_session_id` | no | — | |
+| `importance` | no | 0.7 (0.85 on pushback) | float |
+| `kind` | no | — | fact kind |
+
+**Response 200**
+
+```json
+{
+  "experience_id": 55,
+  "occurrence_count": 1,
+  "deduped": false,
+  "dedup_hash": "...",
+  "promoted_to_hot": false,
+  "kind": "experience",
+  "importance": 0.7
+}
+```
+
+On a duplicate, `deduped: true` and `occurrence_count` is incremented instead of
+a new row.
+
+**Errors**: `400 text required`, `500 experience_insert_failed`.
+
+---
+
+### `POST /v1/experience/match`
+
+Match experiences against a query (hybrid keyword + embedding).
+
+**Body**: `query` (required), `user` (default `admin`), `tier`, `top_k`
+(default 5), `outcome` (optional filter).
+
+**Response 200**
+
+```json
+{
+  "query": "...",
+  "tier": "private",
+  "count": 2,
+  "matches": [
+    {"experience_id": 55, "action_summary": "...", "outcome": "failure",
+     "reflection": "...", "next_step_hint": "...", "occurrence_count": 2,
+     "importance": 0.85, "score": 0.77}
+  ]
+}
+```
+
+**Errors**: `400 query required`, `500 experience_match_failed`.
+
+---
+
+## Peer network (`/v1/peer/*`)
+
+PPS (Peer Public Search) is a separate, opt-in protocol layered on top of the
+standard `/v1/read` + `/v1/write` API. See
+[`docs/peer-network.md`](peer-network.md) for the full threat model + design
+rationale.
+
+All PPS endpoints run under admin identity (server actor `admin:admin`).
+A per-peer rate limit (1000 req / 24h default) is enforced on
+`/v1/peer/public_search`; admin endpoints are not rate-limited.
+
+### Identity + discovery
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/v1/peer/identity` | This node's public identity: `peer_id`, `public_key`, `x25519_public_key`, `first_run_ts`, `friend_code`. Public on purpose. Never returns the private key, the local path, the tier layout, or any fact. `503 identity_unavailable` |
+| GET | `/v1/peer/lookup?url=` | Look up a **remote** node's public identity by URL. The lookup runs on the operator's machine (the browser cannot hit a remote origin due to CORS, and the operator's credentials must not travel to a host they do not control). Returns `{peer_id, public_key, endpoint}`. Nothing is stored. `400 url_required`, `502 lookup_failed` |
+| GET | `/v1/identity` | Alias surface for the dashboard — see [Identity](#get-v1identity) |
+
+### Peer table
+
+| Method | Path | Body / query | Response | Errors |
+|---|---|---|---|---|
+| GET | `/v1/peer/list` | query `kind` (`friend`\|`blacklist`\|`whitelist`\|`pending`), `min_trust` | `{peers: [{peer_id, alias, kind, trust, endpoint, has_pubkey, allow_search, added_at, updated_at, metadata_keys}], count}` | — |
+| POST | `/v1/peer/add` | `{peer_id (req), alias?, trust?=60, pubkey?, endpoint?, kind?='friend'}` | `{ok, peer_id, kind, trust}` | `400 invalid_peer_id`, `400 trust_out_of_range`, `400 add_failed` |
+| POST | `/v1/peer/<peer_id>/trust` | `{trust: 0-100}` | `{ok, peer_id, trust, kind}` | `400 invalid_trust`, `400 trust_out_of_range`, `404 unknown_peer` |
+| POST | `/v1/peer/<peer_id>/allow-search` | `{allow: bool = true}` | `{ok, peer_id, allow_search}` | `404 unknown_peer` |
+| POST | `/v1/peer/<peer_id>/outbound-search` | `{enabled: bool = true}` | `{ok, peer_id, outbound_search}` | `404 unknown_peer` |
+| POST | `/v1/peer/<peer_id>/endpoints` | `{endpoints: [...]}` | `{ok, peer_id, endpoints}` | `400 endpoints_required`, `404 unknown_peer` |
+| POST | `/v1/peer/<peer_id>/blacklist` | `{reason?}` | `{ok, peer_id, kind, reason}` | — |
+| POST | `/v1/peer/<peer_id>/unblacklist` | — | `{ok, peer_id, kind}` (restores friend, trust=30) | — |
+| DELETE | `/v1/peer/<peer_id>` | — | `{ok, peer_id}` | — |
+| POST | `/v1/peer/<peer_id>/test` | `{mode}` | diagnostics: address → connection → signature → authorization, reporting where it stopped | `400 bad_mode`, `403 admin_only`, `500 test_failed` |
+
+`allow_search` is **inbound** ("that peer may search me"); `outbound_search` is
+the mirror ("I may search that peer"). The two are independent.
+
+The address used by `/test` comes from the peer row, never from the request —
+there is no "connect to this URL" input.
+
+### Friend requests (v1.16.83)
+
+| Method | Path | Body / query | Response | Errors |
+|---|---|---|---|---|
+| POST | `/v1/peer/friend-request` | `{peer_id (req), endpoint (req), alias?, note?, trust?=60}` | `{ok, peer_id, sent, status}` | `400 invalid_peer_id`, `400 missing_endpoint`, `400 add_failed`, `502 delivery_failed` |
+| GET | `/v1/peer/friend-requests` | query `status` = `pending` (default) \| `all` | `{requests: [...]}` | — |
+| POST | `/v1/peer/friend-requests/<request_id>/resolve` | `{accept: bool = false, trust: 60, alias?}` | `{ok, request_id, status, peer_id, friend}` | `400` |
+
+`endpoint` is required on send: without it there is nowhere to deliver the
+request, and a peer row with no endpoint is a local claim the other node can never
+see. Accepting creates the `peer_relationships` row bound to the public key the
+request was verified against.
+
+### Rekey
+
+| Method | Path | Response | Errors |
+|---|---|---|---|
+| GET | `/v1/peer/rekey/pending` | `{count, results}` | — |
+| POST | `/v1/peer/rekey/<rid>/accept` | rekey result | `400`, `404 rekey_not_found` |
+| POST | `/v1/peer/rekey/<rid>/reject` | rekey result (body `reason`, default `''`) | `400`, `404 rekey_not_found_or_not_pending` |
+
+### Search + recall
+
+| Method | Path | Query / body | Response | Errors |
+|---|---|---|---|---|
+| GET | `/v1/peer/public_search` | query `req` (base64 signed request) | signed PPS search results from the public tier (max 20) | `400 missing_req`, `400 bad_req_encoding` |
+| GET | `/v1/peer/search` | query `q` (req), `topic`, `limit` (1..20, default 10) | `{results, count, targets, per_peer}` — server-as-client search across local `trust>=50` friends | `400 q_required`, `503 no_local_identity` |
+| GET | `/v1/peer/recall` | query `q` (req), `topic`, `topic_min_weight` (0.5), `tier`, `user`, `user_id`, `limit` (5) | `{mode, local_count, peer_count, results, peer_results, per_peer, local_error, hint?}` — local recall first, fan out when empty | `400 q_required` |
+| POST | `/v1/peer/adopt` | `{source_peer_id (req), tier? ('source'\|'public'), facts: [{fact_id?, content (req), kind?, tags?, importance?}]}` | `{ok, tier, source_peer_id, adopted_at, written, count, skipped, peer_trust_after_adopt}` | `400 source_peer_id_required`, `400 facts_required`, `400 invalid_tier` |
+| POST | `/v1/peer/recv` | `{msg_type (req), msg (req)}` | `{received, msg_type, action, ...}` — signed inbound peer message | `400 missing msg_type or msg`, `400 invalid sender_peer_id`, `400 unknown msg_type`, `500 recv_failed` |
+
+Adoption runs the canonical event → candidate → promote pipeline so embeddings
+are computed automatically. Each adopted fact is tagged with
+`metadata.adopted_via='peer:search'` + the original `fact_id` + `source_peer_id`
+for traceability.
+
+`/v1/peer/public_search` requires an ed25519 signature in the request body — see
+`docs/peer-network.md` for the wire format.
+
+### Fanout + open search switches
+
+| Method | Path | Body / query | Response | Errors |
+|---|---|---|---|---|
+| GET | `/v1/peer/fanout` | — | fanout status (enabled + whether it actually fired, and why not) | — |
+| POST | `/v1/peer/fanout` | `{enabled: bool}` | `{ok, ...}` | `400 enabled_required` |
+| GET | `/v1/peer/open-search` | — | `{open, open_to, note}` | — |
+| POST | `/v1/peer/open-search` | `{allow: bool = true, peer_id: "astor:<hex>" \| "*", note?}` | `{ok, allow, peer_id, open_to}` | — |
+
+`peer_id: "*"` opens the public tier to every signature-verified peer; naming a
+single peer invites just that node. Nothing is written to the peer table —
+querying does not make someone a friend.
+
+Fanout costs nothing on a local hit; on a miss it may spend up to 10s asking
+peers (3s per peer). A switch that is ON but never triggers is indistinguishable
+from one that is OFF, which is why the GET reports whether it fired.
+
+### Rate limit, health, quarantine, audit
+
+| Method | Path | Body / query | Response | Errors |
+|---|---|---|---|---|
+| GET | `/v1/peer/rate-limit` | query `peer_id`, `all` | `{summary, peers}` | `400 peer_id_required` |
+| POST | `/v1/peer/rate-limit/reset` | `{peer_id}` | `{ok, peer_id, cleared_count}` | `400 peer_id_required` |
+| POST | `/v1/peer/rate-limit/rebuild` | — | `{ok, rebuilt_count}` — re-derive buckets from the last-24h audit log | — |
+| GET | `/v1/peer/health` | query `peer_id`, `all` | `{count, peers, by_health}` | `400 peer_id_required` |
+| GET | `/v1/peer/audit` | query `peer_id`, `action`, `since`, `until`, `limit` (50) | `{peer_id, count, results}` | `400 peer_id_required` |
+| POST | `/v1/peer/quarantine` | `{peer_id, reason}` | `{ok, peer_id, kind, trust, quarantine_reason, hint}` | `400 peer_id_required`, `404 peer_not_found` |
+| POST | `/v1/peer/unquarantine` | `{peer_id, restore_trust: true}` | `{ok, peer_id, kind, trust, restored}` | `400 peer_id_required`, `404 peer_not_found` |
+| GET | `/v1/peer/quarantine/list` | — | `{count, peers}` | — |
+
+---
+
+## Bindings + API keys (`/v1/binding/*`)
+
+### `POST /v1/binding/platform`
+
+Register a chat platform.
+
+**Body**: `platform_id` (required), `platform_kind`, `account_id`,
+`account_token`, `base_url`.
+
+**Response 201** — `{"ok": true, "platform_id": "...", "platform_kind": "..."}`.
+Failure: `{"ok": true, "error": "..."}` (500).
+
+**Errors**: `400 platform_id required`.
+
+---
+
+### `POST /v1/binding/user`
+
+Register or update a user in `user_meta`.
+
+**Body**: `user_id` (required), `role`, `subscription_plan`, `display_name`,
+`real_name`, `short_alias`, `timezone`, `tz_offset_hours`, `default_tier`,
+`trusted_agent`.
+
+**Response 201** — `{"ok": true, "user_id": "...", "role": "...", "plan": "..."}`.
+
+**Errors**: `400 user_id required`, `403 privilege_not_assignable` (a non-admin
+cannot assign the admin role), `500`.
+
+---
+
+### `POST /v1/binding/bind`
+
+Bind a `(platform_id, chat_id)` pair to a `user_id`.
+
+**Body**: `platform_id` (required), `chat_id` (required), `user_id` (required),
+`scope`, `role_inherit`.
+
+**Response 201**
+
+```json
+{"ok": true, "binding_id": 12, "platform_id": "discord", "chat_id": "...",
+ "user_id": "alice", "role_inherit": true}
+```
+
+**Errors**: `400 platform_id, chat_id, user_id required`.
+
+---
+
+### `GET /v1/binding/lookup`
+
+Resolve a chat to a user.
+
+**Query**: `platform_id` (or `platform`), `chat_id` — both required.
+
+**Response 200**
+
+```json
+{
+  "found": true,
+  "platform_id": "discord",
+  "chat_id": "...",
+  "user_id": "alice",
+  "short_alias": "...",
+  "role": "user",
+  "subscription_plan": "free",
+  "default_tier": "public",
+  "storage_tier": "private",
+  "trusted_agent": false,
+  "timezone": "America/Regina",
+  "scope": "dm"
+}
+```
+
+**Response 404** — `{"found": false, "platform_id", "chat_id", "note"}`.
+
+**Errors**: `400 platform_id and chat_id required` (returns `{error, usage, note}`),
+`500`.
+
+---
+
+### `POST /v1/binding/api-key`
+
+Issue an API key for one user. **The plaintext is returned once only.**
+
+**Body**: `user_id` (required), `label`, `platform`, `chat_id`, `scope`,
+`expires_at`, `user`.
+
+**Response 201** — the issued key object, including the plaintext secret.
+
+**Errors**: `400 user_id required`, `400 invalid_request`.
+
+---
+
+### `GET /v1/binding/api-key/list`
+
+**Query**: `user_id`, `include_revoked`.
+
+**Response 200** — `{"keys": [...]}`. Never returns a secret — only `key_id` and
+fingerprint.
+
+---
+
+### `POST /v1/binding/api-key/revoke`
+
+**Body**: `key_id` (required), `user`.
+
+**Response 200** — `{"ok": true, "key_id": "..."}`.
+
+**Errors**: `400 key_id required`, `404 unknown or already revoked key_id`.
+
+---
+
+### `GET /v1/binding/list`
+
+Operator view of all active bindings.
+
+**Response 200**
+
+```json
+{
+  "count": 14,
+  "bindings": [{"...": "..."}],
+  "self_user_id": "admin",
+  "self_distill_opt_in": 1
+}
+```
+
+**Errors**: `500`.
+
+---
+
+## Grants (cross-user private access)
+
+A `user` role can authorize another principal to read / write their private tier.
+
+### `POST /v1/grant`
+
+**Body**
+
+```json
+{
+  "grantor": "<user_id>",
+  "grantee": "admin:<id>" | "user:<id>",
+  "scope": "read",
+  "expires_at": null,
+  "reason": "free text"
+}
+```
+
+`scope` is `read` \| `write` \| `admin`. `grantor` defaults to the caller when the
+caller has the `user` role — a user can only authorize access to **their own**
+private data.
+
+**Response 200**
+
+```json
+{"grant_id": 5, "grantor": "alice", "grantee": "admin:admin", "scope": "read", "expires_at": null}
+```
+
+**Errors**: `400 missing grantor/grantee`, `400 invalid_grant`, `403 forbidden`.
+
+---
+
+### `POST /v1/grant/revoke`
+
+**Body**: `grant_id` (required). The caller must own the grant (be the grantor).
+
+**Response 200** — `{"ok": true, "grant_id": 5}`.
+
+**Errors**: `400 missing grant_id`, `403 forbidden`, `404 grant_not_found`.
+
+---
+
+### `GET /v1/grant/list`
+
+List grants scoped to the caller's role: admin sees all, a user sees their
+outgoing grants.
+
+**Query**: `include_revoked` (default `'false'`).
+
+**Response 200** — `{"grants": [...], "count": 2}`.
 
 ---
 
@@ -444,10 +1937,10 @@ Use the existing provenance endpoints — they now surface auto-link edges:
 
 ```bash
 # Get all ancestors (incl. auto-link) of fact 359
-curl -X POST http://127.0.0.1:7803/v1/fact/359/provenance     -H "Content-Type: application/json" -d '{"tier": "public"}' | jq
+curl -X POST http://127.0.0.1:7803/v1/fact/359/provenance -H "Content-Type: application/json" -d '{"tier": "public"}' | jq
 
 # Get all descendants (incl. auto-link) of fact 359
-curl -X POST http://127.0.0.1:7803/v1/fact/359/lineage     -H "Content-Type: application/json" -d '{"tier": "public"}' | jq
+curl -X POST http://127.0.0.1:7803/v1/fact/359/lineage -H "Content-Type: application/json" -d '{"tier": "public"}' | jq
 ```
 
 The rendered `provenance_kind` field tells you whether an edge is
@@ -535,7 +2028,7 @@ kept for post-mortem, cleared by `am cascade purge`). Pending rows
 that fail but haven't hit max_attempts stay as `pending` for the next
 replay pass.
 
-**Errors**: `403 cascade_replay requires first_admin`.
+**Errors**: `403 cascade_replay requires admin`.
 
 ### `GET /v1/cascade/stats`  *(v1.2.0)*
 
@@ -601,6 +2094,7 @@ operation).
 |---|---|---|---|
 | `tier` | no | `public` | Scope of the search |
 | `user_id` | when private | — | Filter to one user |
+| `user` | no | `admin` | Caller |
 | `threshold` | no | 0.92 | Cosine similarity threshold |
 | `top_k` | no | 50 | Max candidates to consider |
 | `use_llm` | no | `true` | LLM judge to confirm duplicates (vs near-miss paraphrases) |
@@ -633,7 +2127,7 @@ operation).
 The `groups` are slim — embedding vectors stripped. Use the returned
 `group_id` + `losers` to construct a merge list for `/v1/merge/apply`.
 
-**Errors**: `403 merge requires first_admin`.
+**Errors**: `403 merge requires admin`.
 
 ---
 
@@ -668,182 +2162,261 @@ winner and lists losers to fold into it. Writes a `merge_apply` row to
 }
 ```
 
+**Errors**: `400 merges list required`, `403 merge requires admin`.
+
 ---
 
-## Provenance graph (fact lineage)
+### `POST /v1/backfill_memory_class`  *(v1.15.49 S23)*
 
-Each fact can have parent facts that contributed to its existence
-(extracted-from-conversation, derived-from-fact, etc.). The provenance
-graph traces these links for audit and explainability.
+One-shot backfill of `memory_class` for existing rows. Iterates per-tier DBs and
+calls `AstorBus.backfill_memory_class(dry_run)`. Admin only (it writes to bus).
+Idempotent: re-running with `dry_run=true` after a backfill returns zero
+candidates.
 
-### `GET /v1/fact/<id>/provenance`  *(opt3-6)*
+**Body**: `tier` (`public` \| `source` \| `private` \| `all`, default `all`),
+`dry_run` (default `true`), `user_id` (only when `tier='private'`).
 
-Get the full ancestry tree (parents → grandparents → ...) for a fact.
+**Response 200**
 
-**Query params**
+```json
+{"total_to_update": 812, "dry_run": true, "tiers": {"public": {"...": "..."}}}
+```
 
-| Param | Default | Notes |
-|---|---|---|
-| `tier` | `public` | Which tier DB to read |
-| `user_id` | — | Filter when `tier=private` |
-| `max_depth` | 8 | Stop at this ancestor depth |
+**Errors**: `400 user_id required` (when `tier=private`).
+
+---
+
+## Reflection + failure loop
+
+### `POST /v1/reflection/run`  *(v1.2.2)*
+
+Run the reflection pipeline. **First_admin only** — destructive
+(can rewrite many rows at once).
+
+**Body** (all optional): `tier` (default `public`), `user_id`,
+`min_size` (default 2), `max_clusters` (default 50), `kinds` (default `null` =
+all kinds).
+
+**Response 200** — `{clusters_found, clusters_merged, ...}`
+<!-- TODO verify: full response key set; handler returns the reflection module's
+`result` object. -->
+
+**Pipeline** (Select → Merge → Deprecate):
+1. **Select** — group facts by (kind, scope_type); cluster facts sharing
+   ≥3 distinctive tokens (length ratio ≤ 2x as sanity check).
+2. **Merge** — for each cluster, pick the winner (highest importance,
+   then most recent, then highest confidence, then lowest id); compose
+   merged content by joining distinct member content with `\n---\n`.
+3. **Deprecate** — tombstone all losers (`tombstoned=1`); write audit row
+   per deprecation with full `old_state` JSON.
+
+**Errors**: `403 reflection_run requires admin`.
+
+**Idempotency**: second run returns 0 clusters (losers are tombstoned
+and filtered out by the SQL query). Safe to invoke weekly via cron.
+
+**When to use**
+
+- **Weekly cron**: `am reflection run --tier=public --max-clusters=200` on
+  a weekly schedule (evergreen; keeps public tier tidy).
+- **Post-migration**: after importing legacy data, run once per tier to
+  collapse near-duplicates.
+- **Per-tier blast control**: run public, source, admin separately.
+
+**Retrieval impact**
+
+Losers are NOT deleted; they remain queryable via
+`/v1/fact/<id>/provenance` for audit purposes but drop out of standard
+recall (`/v1/read` filters `tombstoned=0`). You can restore a loser
+later via `/v1/fact/<id>/restore` if needed.
+
+---
+
+### `POST /v1/failure_loop/run`  *(v1.16.23)*
+
+Closed-loop failure retrospective, 3 steps in one call:
+
+1. **SCAN** — find recent failure/lesson facts (`kind` in
+   `failure_pattern`/`lesson`, or outcome tags), up to N days old.
+2. **EXTRACT** — for each failure, rank skills via `controller_select_scored`
+   on the failure content; the top skill names become the recommendation.
+   Recurring failures (≥2 hits on the same topic) are promoted to a
+   `success_pattern`-style fact for future recall.
+3. **SNAPSHOT** — write a pre-loop DB snapshot row (kind counts + fact count)
+   to `audit_log`, so a bad reflection merge can be rolled back.
+
+**Body**: `tier` (default `public`), `user_id`, `days` (default 7),
+`max_items` (default 20).
 
 **Response 200**
 
 ```json
 {
-  "fact_id": 71,
-  "nodes": [
-    {"id": 71, "kind": "fact", "content_preview": "...", "depth": 0, "agent": "user"},
-    {"id": 42, "kind": "event", "depth": 1, "agent": "forge.regex_v2"},
-    {"id": 38, "kind": "event", "depth": 2, "agent": "discord.DM"}
-  ],
-  "edges": [
-    {"from": 71, "to": 42, "kind": "extracted"},
-    {"from": 42, "to": 38, "kind": "observed"}
-  ],
-  "max_depth_reached": 2
+  "scanned": 12,
+  "recurring": 3,
+  "promoted_lessons": ["..."],
+  "skills_recommended": ["..."],
+  "snapshot_id": 44,
+  "snapshot": {"...": "..."}
 }
 ```
 
----
-
-### `GET /v1/fact/<id>/lineage`  *(opt3-6)*
-
-Get the **descendant** tree (children, grandchildren, ...). Useful for
-"what did this conversation produce?" queries.
-
-Same params/response shape as `/provenance`, just the direction is
-flipped.
+**Errors**: `403 failure_loop requires admin`, `500 scan failed`.
 
 ---
 
-### `GET /v1/fact/<id>/graph.dot`  *(opt3-6)*
+## Stats, health + audit
 
-Render the provenance graph as **Graphviz DOT** for visual inspection.
-Pipe through `dot -Tpng` to get a PNG.
+### `GET /v1/health`
 
-**Query params**
+Health check + DB status. **Always 200** when server is up.
 
-| Param | Default | Notes |
-|---|---|---|
-| `direction` | `both` | `up` (parents), `down` (children), `both` |
-| `tier`, `user_id`, `max_depth` | — | Same as `/provenance` |
+Three stores, three probes: the bus (the facts), the nest (their
+embeddings) and the lexical index (their inverted index for BM25).
+The lexical one is `ok`, `missing` or `error`. If it goes missing,
+sqlite opens an empty database in its place, BM25 returns nothing, and
+the hybrid path silently becomes vector-only -- the server still
+serves, so the status stays `ok` and `degraded` names the store that
+is not. A restart would not bring an index back, so failing the status
+would only invite a restart loop.
 
-**Response 200** with `Content-Type: text/vnd.graphviz`:
+**Unauthenticated callers get only `{"status", "version"}`** — see
+[Authentication and global gates](#authentication-and-global-gates).
 
-```dot
-digraph provenance {
-  71 [label="fact 71: ..."];
-  42 [label="event 42\nforge.regex_v2"];
-  38 [label="event 38\ndiscord.DM"];
-  71 -> 42 [label="extracted"];
-  42 -> 38 [label="observed"];
-}
-```
-
-**Errors**: `404` if `fact_id` doesn't exist in that tier.
-
----
-
-### `POST /v1/fact/<id>/provenance`  *(opt3-6)*
-
-Record a new provenance edge. Useful when a tool / skill wants to
-declare "I derived fact X from facts A and B".
-
-**Body**
+**Response 200** (authenticated)
 
 ```json
 {
-  "parents": [42, 38],
-  "kind": "extracted",      // free-form: extracted, derived, merged, observed, ...
-  "agent": "forge.regex_v2",
-  "depth": 1,                // optional override
-  "tier": "public",
-  "user_id": null
+  "status": "ok",
+  "version": "1.17.115",
+  "astor_dir": "$ASTOR_DIR (e.g. /home/you/.astor)",
+  "dbs": {
+    "bus": "ok",
+    "nest": "ok",
+    "lex": "ok"
+  },
+  "v116x_tier_routing": {"...": "..."},
+  "pii_gate": {"...": "..."}
 }
 ```
 
-**Response 200**
+With the lexical index missing:
 
 ```json
-{"recorded": 1, "edges_added": 2, "audit_id": 89}
+{
+  "status": "ok",
+  "dbs": {"bus": "ok", "nest": "ok", "lex": "missing"},
+  "degraded": ["lex"]
+}
 ```
 
 ---
 
-## Versioning + restore
+### `GET /v1/health/diagnose`
 
-### `GET /v1/fact/<id>/versions`  *(opt3-6)*
+Detailed breakdown of health counters (embedding failures + warnings). Returns
+the same data as `scripts/astor_health_diagnose.py --summary`, but as JSON for
+the dashboard.
 
-List all stored versions of a fact (snapshots taken at each write /
-forget / restore event). Useful for "what did this fact used to say?"
+v1.14.43 (Ship C, ADR-0005) added:
+- `proxy_hijack_check` — detects `HTTPS_PROXY` / `HTTP_PROXY` set to non-loopback
+  values (MemU doctor pattern).
+- `db_corruption_check` — `PRAGMA integrity_check` + `PRAGMA foreign_key_check`
+  on the user's bus DB.
+- `embedding_version_check` — verifies the expected embedding model loads and
+  reports its dim + name.
 
-**Query params**: `tier` (default `public`), `user_id`.
+**Query**: `user` (default `admin`), `astor_dir`.
 
 **Response 200**
 
 ```json
 {
-  "fact_id": 71,
-  "tier": "public",
-  "user_id": null,
-  "version_count": 3,
-  "versions": [
-    {
-      "version": 3, "ts": "2026-08-16T...", "actor": "restore_v1",
-      "target_state": "current", "reason": "restore from v1",
-      "old_state": null
-    },
-    {
-      "version": 2, "ts": "2026-08-15T...", "actor": "rest_api",
-      "target_state": "current", "reason": "edit",
-      "old_state": {"columns": {"content": "old text"}, "tier": "public"}
-    }
-  ]
+  "generated_at": "...",
+  "user": "admin",
+  "embedding_failed": 0,
+  "embedding_active": 0,
+  "warnings": [],
+  "audit_total_by_severity": {},
+  "proxy_hijack_check": {},
+  "db_corruption_check": {},
+  "embedding_version_check": {},
+  "tier_fk_sweep": {},
+  "ship_c_warn": []
 }
 ```
 
-`old_state` is the full JSON snapshot of the row before this version
-became current.
+**Errors**: `404 user_db_not_found`, `500 diagnosis_failed`.
 
 ---
 
-### `POST /v1/fact/<id>/restore`  *(opt3-6)*
+### `GET /v1/dashboard`
 
-Restore a fact to a previous version, or preview what restore would do.
-`first_admin` only.
+Aggregated dashboard payload built by `dashboard_data.build_dashboard_payload`:
+hero (totals + last_event delta + trend_status), eval_trend (hit_rate / mrr / p95
+/ variants / delta), per_user (top 16), growth_30d, top_keywords +
+recent_facts, importance_histogram + health. Cached 5 minutes in-process to
+avoid re-aggregating 16 user DBs per poll.
 
-**Body**
+**Query**: `astor_dir` (testing override).
+
+**Response 200** — the payload, plus a `_cache` block describing the cache state.
+
+**Errors**: `500 dashboard_build_failed` (returns `{error, detail, astor_dir}`).
+
+---
+
+### `GET /v1/viewer/stats`  *(MemoraX Viewer)*
+
+**Content-free** stats — counts only, NO fact content. Per MemoraX
+architecture rule, the Viewer is a local projection, not memory
+authority. Use for dashboards / health monitoring / writeback-status
+without leaking PII.
+
+**Response 200**
 
 ```json
 {
-  "tier": "public",
-  "user_id": null,
-  "target_state": "preview",   // or "current" to commit
-  "actor": "restore_v1"
+  "version": "1.17.115",
+  "astor_dir": "$ASTOR_DIR (e.g. /home/you/.astor)",
+  "generated_at": "2026-08-16T...Z",
+  "counts": {
+    "facts_total": 6808,
+    "facts_by_tier": {"public": 618, "source": 3080, "private": 3104, "repo": 6},
+    "facts_by_scope": {"long_term": 6243, "short_term": 4, "profile": 5},
+    "events_total": 3096,
+    "embeddings_total": 6804,
+    "candidates_total": 1260,
+    "forge_audit_total": 6956,
+    "dedup_hits_total": 64
+  },
+  "dbs": {
+    "private/admin/bus": {"path": "...", "size_bytes": 11259904},
+    "private/admin/nest": {"path": "...", "size_bytes": 12931072}
+  },
+  "last_activity_ts": "2026-08-16T...",
+  "schema_versions": {}
 }
 ```
 
-**Response 200** (preview)
+Scans all 9+ DBs (3 stores × 4 tiers) including N users and N repos.
+
+---
+
+### `GET /v1/lex/stats`
+
+Per-tier BM25 (lex) index stats — document count, term count, tombstone
+count.
+
+**Response 200**
 
 ```json
 {
-  "preview": true,
-  "would_restore_from": {"version": 2, "content": "...", "ts": "..."},
-  "current_state": {"content": "...", "ts": "..."},
-  "diff": {"fields_changed": ["content", "confidence"]}
-}
-```
-
-**Response 200** (commit)
-
-```json
-{
-  "preview": false,
-  "restored_to": {"version": 2, "content": "..."},
-  "audit_id": 110,
-  "new_version": 4
+  "private/admin": {"documents": 3104, "terms": 9197, "tombstoned": 0},
+  "private/alice": {"documents": 8, "terms": 240, "tombstoned": 0},
+  "public/_": {"documents": 5, "terms": 21, "tombstoned": 0},
+  "source/_": {"documents": 12, "terms": 145, "tombstoned": 0},
+  "version": 1
 }
 ```
 
@@ -882,129 +2455,146 @@ severity + counts. Useful for "what happened yesterday?" dashboards.
 }
 ```
 
+**Errors**: `404`.
+
 ---
 
-## Stats + health
+### `GET /v1/staleness`
 
-### `GET /v1/health`
+List facts whose `promoted_at` exceeds the staleness threshold.
 
-Health check + DB status. **Always 200** when server is up.
-
-Three stores, three probes: the bus (the facts), the nest (their
-embeddings) and the lexical index (their inverted index for BM25).
-The lexical one is `ok`, `missing` or `error`. If it goes missing,
-sqlite opens an empty database in its place, BM25 returns nothing, and
-the hybrid path silently becomes vector-only -- the server still
-serves, so the status stays `ok` and `degraded` names the store that
-is not. A restart would not bring an index back, so failing the status
-would only invite a restart loop.
+**Query**: `tier` (default `public`), `user` (private tier namespace filter),
+`threshold_days` (default 30), `kind`, `limit` (default 100).
 
 **Response 200**
 
 ```json
 {
-  "status": "ok",
-  "version": "1.17.83",
-  "astor_dir": "$ASTOR_DIR (e.g. /home/you/.astor)",
-  "dbs": {
-    "bus": "ok",
-    "nest": "ok",
-    "lex": "ok"
-  },
-  "facts": 5724,
-  "events": 7949,
-  "embeddings": 659
+  "tier": "public",
+  "user": null,
+  "threshold_days": 30,
+  "kind_filter": null,
+  "stale_count": 12,
+  "total_returned": 12,
+  "items": [{"id": 1, "kind": "fact", "content": "...", "age_days": 91, "is_stale": true}]
 }
 ```
 
-With the lexical index missing:
-
-```json
-{
-  "status": "ok",
-  "dbs": {"bus": "ok", "nest": "ok", "lex": "missing"},
-  "degraded": ["lex"]
-}
-```
+**Errors**: `403 forbidden`.
 
 ---
 
-### `GET /v1/viewer/stats`  *(v1.1.0 — MemoraX Viewer)*
+### `GET /v1/audit/health`
 
-**Content-free** stats — counts only, NO fact content. Per MemoraX
-architecture rule, the Viewer is a local projection, not memory
-authority. Use for dashboards / health monitoring / writeback-status
-without leaking PII.
+Self-audit on a 3-dimension memory-native checklist. Returns a per-dimension
+score (0/1) plus evidence; total 0-3. GET only — no side effects, no auth
+required (content-free).
 
 **Response 200**
 
 ```json
 {
-  "version": "1.1.1",
-  "astor_dir": "$ASTOR_DIR (e.g. /home/you/.astor)",
-  "generated_at": "2026-08-16T...Z",
-  "counts": {
-    "facts_total": 6808,
-    "facts_by_tier": {"public": 618, "source": 3080, "private": 3104, "repo": 6},
-    "facts_by_scope": {"long_term": 6243, "short_term": 4, "profile": 5},
-    "events_total": 3096,
-    "embeddings_total": 6804,
-    "candidates_total": 1260,
-    "forge_audit_total": 6956,
-    "dedup_hits_total": 64
-  },
-  "dbs": {
-    "private/admin/bus": {"path": "...", "size_bytes": 11259904},
-    "private/admin/nest": {"path": "...", "size_bytes": 12931072},
-    ...
-  },
-  "last_activity_ts": "2026-08-16T...",
-  "schema_versions": {...}
+  "version": "1.17.115",
+  "audit_ts": "...",
+  "dimension_scores": {},
+  "total_score": 2,
+  "verdict": "...",
+  "evidence": {},
+  "meta_recall_stats": {},
+  "pii_gate": {},
+  "reference": "..."
 }
 ```
 
-Scans all 9+ DBs (3 stores × 4 tiers) including N users and N repos.
-
 ---
 
-### `GET /v1/lex/stats`
+### `GET /v1/audit/memory_snr`  *(v1.16.33)*
 
-Per-tier BM25 (lex) index stats — document count, term count, tombstone
-count.
+Signal-vs-noise metrics for the memory library — the criterion is "after three
+months, how many of the top-5 recalled rows are still useful".
 
 **Response 200**
 
 ```json
 {
-  "private/admin": {"documents": 3104, "terms": 9197, "tombstoned": 0},
-    "private/alice": {"documents": 8, "terms": 240, "tombstoned": 0},
-  "public/_": {"documents": 5, "terms": 21, "tombstoned": 0},
-  "source/_": {"documents": 12, "terms": 145, "tombstoned": 0},
-  "version": 1
+  "total_facts": 6808,
+  "tombstoned_count": 120,
+  "tombstoned_ratio": 0.0176,
+  "high_importance_count": 2100,
+  "high_importance_ratio": 0.31,
+  "stale_count_90d": 400,
+  "stale_ratio": 0.059,
+  "recently_invalidated_30d": 12,
+  "top10_content_diversity": 0.8,
+  "tier_distribution": {},
+  "kind_distribution": {},
+  "memory_class_distribution": {},
+  "snr_score": 0.72,
+  "computed_at": "..."
 }
 ```
 
 ---
 
-## Admin + installer
+### `GET /v1/audit/orphans`
+
+List low-importance facts that look orphaned.
+
+**Query**: `tier` (default `public`), `importance_max` (default 0.5),
+`limit` (default 50).
+
+**Response 200**
+
+```json
+{
+  "tier": "public",
+  "importance_max": 0.5,
+  "count": 8,
+  "orphans": [],
+  "note": "..."
+}
+```
+
+**Errors**: `500`.
+
+---
+
+### `GET /v1/consistency/check`
+
+Cross-channel consistency audit, **admin only**. Joins active bindings ×
+`user_meta` × platforms and reports:
+- `role_inherit ≠ user_meta.role`
+- `user_meta.active = 0` (stale binding)
+- `platforms.enabled = 0` (binding to a disabled platform)
+
+**Response 200** — `{"inconsistencies": [...], "count": 0}`. An empty list means
+all consistent. Never mutates state; an audit row is written for the run.
+
+**Errors**: `401 acl_unresolved`, `403 admin required`.
+
+---
+
+## Admin, installer + session auth
 
 ### `POST /v1/reload`
 
-Re-exec the server process via `os.execv` so module caches pick up
-fresh source without manual restart. **`first_admin` only** — verified
-via `astor_check_bot_admin()`.
+Hot-reload the server code: spawns a fresh process via `subprocess` and exits the
+current one, so all module caches (bus/store, forge/extractor, server) pick up
+fresh source. **Admin role only.**
 
 **Body**: empty.
 
 **Response 200**
 
 ```json
-{"reloaded": true, "pid": 39024}
+{"reloading": true, "pid": 39024}
 ```
 
-Server process exits with status 0 after responding; the caller (or a
-supervisor like NSSM / restart.py) brings up a new process with the
-same port + ASTOR_DIR.
+`reloading` — not `reloaded`. The response is written *before* the old process
+exits; a supervisor (NSSM / `restart.py`) brings up the new process on the same
+port + `ASTOR_DIR`.
+
+**Errors**: `403 reload requires admin role`.
 
 ---
 
@@ -1018,7 +2608,7 @@ Returns file changes without writing them — review first, then apply.
 | Field | Required | Notes |
 |---|---|---|
 | `ide` | yes | `claude-code`, `cline`, `cursor`, etc. |
-| `mode` | no | `priority` / `coexist` / `replace` / `verify` / `auto` |
+| `mode` | no | `priority` / `coexist` / `replace` / `verify` / `auto` (default `auto`) |
 | `agent_dir` | no | Agent home, default `~` |
 
 **Response 200**
@@ -1038,8 +2628,61 @@ Returns file changes without writing them — review first, then apply.
 }
 ```
 
+**Errors**: `400 ide required`.
+
 See [`agent-adapters.md`](./agent-adapters.md) for the per-IDE install
 contract.
+
+---
+
+### Session auth
+
+`POST /v1/auth/passcode`, `GET /v1/auth/session`, `POST /v1/auth/logout` — see
+[Authentication and global gates](#authentication-and-global-gates).
+
+---
+
+## Export
+
+### `POST /v1/export/markdown`  *(v1.16.69 Ship C #1)*
+
+Export `memory_canonical` rows as Obsidian-style Markdown.
+
+**Body**
+
+| Field | Required | Default | Notes |
+|---|---|---|---|
+| `tier` | yes | `public` | `public` \| `source` \| `private_<user>` |
+| `user_id` | no | tier default | |
+| `include_inactive` | no | `true` | include `inactive` / `archived` facts |
+| `overwrite` | no | `false` | overwrite existing files |
+| `include_chunks` | no | `false` | also export chat_chunk events as separate `.md` files |
+
+Output goes to `<ASTOR_DIR>/export/<tier>/<user_id>/`. Mount that directory as an
+Obsidian vault for human-auditable memory.
+
+**Response 200**
+
+```json
+{"tier": "public", "user_id": "admin", "facts": 618, "chunks": 0, "entities_index": []}
+```
+
+**Errors**: `500 export_failed`.
+
+---
+
+## Static + dashboard surfaces
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/dashboard/` | Serves the dashboard HTML page |
+| GET | `/dashboard/index.html` | Same handler |
+| GET | `/` | Same handler (root — convenient default for a public hostname) |
+| GET | `/dashboard/<path:filename>` | Dashboard static assets (`style.css`, `app.js`). Cache headers tell the edge not to hold on to them; the `?v=` version param gives the browser a fresh URL on a real change |
+| GET | `/<path:filename>` | Root-served dashboard assets (e.g. `/style.css`, `/app.js`). Restricted to the dashboard directory's allowed filenames to avoid path traversal. `404` otherwise |
+
+All of these are **exempt** from the passcode gate so the dashboard shell can
+load and show the passcode screen.
 
 ---
 
@@ -1047,40 +2690,9 @@ contract.
 
 This document is updated alongside the code. If you find a mismatch:
 
-1. Check `am --version` — should be ≥ 1.1.1
-2. Compare against `astor_memory/server.py` @app.route decorators
+1. Check `am --version` — should be ≥ 1.17.115
+2. Compare against `astor_memory/server.py` `@app.route` decorators
 3. File an issue with the actual vs documented behavior
 
-The endpoint list above maps 1:1 to `@app.route(...)` decorators in
-`server.py:152-1108` as of 2026-08-16.
-
-
-## PPS — Peer Public Search (v1.15.18+)
-
-PPS is a separate, opt-in protocol layered on top of the standard
-`/v1/read` + `/v1/write` API. See [`docs/peer-network.md`](peer-network.md)
-for the full threat model + design rationale. Endpoints:
-
-| Method | Path | Description |
-|---|---|---|
-| GET    | `/v1/peer/public_search?req=<base64>` | Signed PPS search; returns hybrid BM25+vector results from public tier (max 20). |
-| GET    | `/v1/peer/list` | Friends + blacklisted + other kinds (with allow_search flag). |
-| POST   | `/v1/peer/add` | Add or update a friend (peer_id, trust, endpoint, pubkey, alias). |
-| POST   | `/v1/peer/<peer_id>/trust` | Update trust score (0-100, clamps). |
-| POST   | `/v1/peer/<peer_id>/allow-search` | Opt in / out: allow my friends to search my public tier. |
-| POST   | `/v1/peer/<peer_id>/blacklist` | Blacklist a peer (kind=blacklist, trust=0). |
-| POST   | `/v1/peer/<peer_id>/unblacklist` | Restore blacklisted peer to friend status. |
-| DELETE | `/v1/peer/<peer_id>` | Remove the relationship entirely. |
-| GET    | `/v1/peer/search?q=&topic=&limit=` | Server-as-client PPS search across my friends' public tiers. |
-| GET    | `/v1/peer/recall?q=&tier=&user=` | Run local recall first; if empty, fan out to eligible friends. |
-| POST   | `/v1/peer/adopt` | Manually copy peer results into local source/public tier (inline content). |
-| GET    | `/v1/peer/rate-limit?peer_id=&all=` | Per-peer PPS rate limit status. |
-| POST   | `/v1/peer/rate-limit/reset` | Admin escape: clear one peer's bucket. |
-| POST   | `/v1/peer/rate-limit/rebuild` | Re-derive buckets from last-24h audit log. |
-
-All PPS endpoints require admin identity (the server runs them
-under `actor='admin:admin'`). Per-peer rate limit (1000 req/24h
-default) is enforced on `/v1/peer/public_search`; admin endpoints
-are not rate-limited. The `/v1/peer/public_search` endpoint
-requires an ed25519 signature in the request body — see
-`docs/peer-network.md` for the wire format.
+Response shapes that were not read out of a literal `jsonify({...})` in the
+handler are marked `<!-- TODO verify -->` in this document rather than guessed.

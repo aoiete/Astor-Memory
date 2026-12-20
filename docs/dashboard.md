@@ -2,11 +2,15 @@
 
 ## What this is
 
-The dashboard shipped in v1.14.13–v1.14.18 is a **generic web UI for any
-Astor-Memory installation**. It is not a hosted service — there is no
+The dashboard is a **generic web UI for any Astor-Memory installation**
+(originally shipped in v1.14.13–v1.14.18; current release is tracked in
+`CHANGELOG.md`). It is not a hosted service — there is no
 operator-specific data baked into the code.
 
-The dashboard reads:
+The dashboard reads the ASTOR_DIR the server was started with.
+<!-- TODO verify: the `?astor_dir=` and `?user=` query overrides below could
+not be confirmed — `dashboard_data.py` has no `astor_dir` / `params.get`
+hit for them. Verify before documenting them as supported. -->
 
 - `?astor_dir=<path>` (optional) — defaults to whatever
   `get_default_astor_dir()` returns on the host
@@ -21,7 +25,7 @@ reverse-proxy auth, etc.).
 ## How to use it on your own installation
 
 ```bash
-# 1. Install astor-memory (any 1.14.13+)
+# 1. Install astor-memory
 git clone https://github.com/aoiete/Astor-Memory
 cd Astor-Memory
 pip install -e .
@@ -79,7 +83,9 @@ The dashboard lives in `astor_memory/dashboard/`:
 - `index.html` — 5-section layout (hero + 4 rows of cards)
 - `style.css` — warm-orange theme via CSS variables (`--bg`, `--accent`,
   `--border`, etc.). Override by adding a `:root` rule in your own CSS.
-- `app.js` — vanilla fetch + Chart.js. Polls `/v1/dashboard` every 60s.
+- `app.js` — vanilla fetch + Chart.js. Polls `/v1/dashboard`.
+  <!-- TODO verify: the "every 60s" poll interval could not be confirmed —
+  `app.js` has no `60000`. Check the actual interval. -->
 
 To change the theme, swap the `:root` block at the top of `style.css`:
 
@@ -160,5 +166,5 @@ Same as Astor-Memory (see `LICENSE`).
 
 ## Origin
 
-Built 2026-09-10 in one ship cycle. See `docs/releases/v1.14.13-dashboard.md`
+First shipped in v1.14.13–v1.14.18. See `docs/releases/v1.14.13-dashboard.md`
 for the full ship history.

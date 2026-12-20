@@ -29,11 +29,12 @@ See [`README.md`](../README.md#why-we-built-this) for the full comparison. Short
 
 ### Is this production-ready?
 
-Astor-Memory v1.0 is the first public release.
+Astor-Memory is past v1.0 — the current release is tracked in
+`CHANGELOG.md` and `astor_memory.__version__`.
 
-For production use: pin the version (`astor-memory==1.0.0`), set up
-`am doctor` monitoring. To migrate from another memory stack, see
-the [migration guide](./migration.md).
+For production use: pin the version you are deploying (see `CHANGELOG.md`
+for the current one) and set up `am doctor` monitoring. To migrate from
+another memory stack, see the [migration guide](./migration.md).
 
 ---
 
@@ -41,7 +42,8 @@ the [migration guide](./migration.md).
 
 ### Python version?
 
-Python 3.10 or higher, lower than 3.14. We test against 3.10, 3.11, 3.12, 3.13.
+Python 3.10 or higher, lower than 3.15 (`requires-python = ">=3.10,<3.15"`
+in `pyproject.toml`). The classifiers list 3.10, 3.11, 3.12, 3.13 and 3.14.
 
 ### Install footprint?
 
@@ -112,14 +114,16 @@ are fully self-contained.
 
 ### Where is the data directory? Can I change it?
 
-The data directory defaults to:
+The data directory is resolved by `astor_memory` itself, not by the
+install script:
 
-- Linux/macOS: `~/.astor/` (or `$ASTOR_HOME` if set)
-- Windows: `%USERPROFILE%\.astor\` (or `$env:ASTOR_HOME` if set)
+- Default: `<source>/../Astor-Data` — a sibling of the source checkout
+  (older installs used the directory name `Astor-Memory-Runtime`).
+- `ASTOR_DIR` (or the legacy `ASTOR_HOME`) env var overrides it.
+- `install.json` records the resolved `astor_dir` (always absolute).
+- `~/.astor` is only a **legacy fallback** for older installs.
 
-Set `ASTOR_HOME` (env var) before running the install script to use a
-custom path. The install script also accepts `--dir` / `-Dir` for one-off
-overrides.
+The install script also accepts `--dir` / `-Dir` for one-off overrides.
 
 ---
 
@@ -127,41 +131,58 @@ overrides.
 
 ### Where does Astor-Memory store data?
 
-Default: `~/.astor/` (Unix) or `%USERPROFILE%\.astor\` (Windows).
+Default: `<source>/../Astor-Data` (see the resolution order above).
 
-Override with `ASTOR_HOME=/path/to/dir` env var.
+Layout — the real 9-DB layout from `_internal/acl_layout.py`:
 
-Layout:
 ```
-~/.astor/
-├── config.yaml          # user config
-├── astor_bus.db         # events + memory_candidates + memory_canonical + audit_log
-├── astor_nest.db        # vector embeddings (1 row per fact, model_name indexed)
-├── astor_forge.db       # LLM extraction cache (v0.2+ LLM extract)
-└── private_<user>.db    # per-user DBs (multi-user mode, v1.1+)
+<ASTOR_DIR>/
+├── config.yaml                       # user config
+├── identity/                         # peer_id, keypair, relationships
+├── public/memory/
+│   └── astor_bus_public.db           # events + candidates + canonical + audit
+├── source/memory/
+│   └── astor_bus_source.db
+├── users/<user>/memory/
+│   └── astor_bus_<user>.db           # per-user private DBs
+├── astor_audit.db
+└── astor_grants.db
 ```
+
+Alongside the `astor_bus_*.db` files there are the matching
+`astor_nest_*.db` (vector embeddings) and `astor_lex_*.db` (lexical index)
+files per tier/user — 9 DBs in the default single-user layout.
 
 ### How do I back up Astor-Memory?
 
-Three files are the source of truth:
-- `astor_bus.db` — events + canonical facts
-- `astor_nest.db` — vector embeddings
-- `private_*.db` — per-user DBs (multi-user mode, v1.1+)
+The whole `<ASTOR_DIR>` tree is the source of truth — copy it. In
+particular:
+- `public/memory/`, `source/memory/`, `users/<u>/memory/` — the DBs
+- `identity/` — `peer_id` + keypair (losing it changes your peer identity)
+- `config.yaml` and `install.json`
 
-Copy them somewhere safe. To restore, put them back in `~/.astor/`.
+To restore, put the tree back and start the server against the same
+`ASTOR_DIR`.
 
-`astor_forge.db` is a cache and can be deleted without data loss (extraction will re-run on next `write`).
+Extraction caches can be deleted without data loss (extraction re-runs on
+the next write).
 
 ### Can I use multiple LLM providers?
 
-Yes. Configure per-write or globally:
+Yes — via the provider env vars, not via a Python `configure()` /
+`write(llm_provider=...)` call. There is no top-level `write`/`read`/
+`configure` in `astor_memory.__all__`; the package exports
+`['__version__', 'astor_bus', 'astor_nest', 'astor_forge']`. Provider
+selection is read by `forge/llm_extract.py::PROVIDER_ENV_KEYS` from the
+environment:
 
-```python
-# Global
-configure(llm_provider="anthropic")
-
-# Per-write (v1.1+)
-write("text", llm_provider="gemini")
+```bash
+export OPENAI_API_KEY=...
+export ANTHROPIC_API_KEY=...
+export GOOGLE_API_KEY=...      # gemini provider
+export MINIMAX_API_KEY=...     # m3 provider
+export OPENAI_BASE_URL=...     # optional, OpenAI-compatible endpoint
+export ASTOR_LLM_MODEL=...     # optional model override
 ```
 
 ### Does it work offline?
@@ -202,7 +223,9 @@ files. Quick answers:
 
 ### Can I run both systems in parallel?
 
-Yes. `am init --parallel` uses ports 7804-7806 so it does not
+Yes — run the two stacks side-by-side. There is no `am init --parallel`
+flag (`am init` takes no arguments), so start the second stack against a
+separate `ASTOR_DIR` and a separate port range (7804-7806) so it does not
 collide with the source system. Both run concurrently.
 
 ### Will my old cron jobs break?
@@ -238,7 +261,7 @@ Astor-Memory implements this taxonomy differently:
 - Working memory ≈ `bus` (recent events)
 - Episodic memory ≈ `forge` output (extracted facts with timestamps)
 - Semantic memory ≈ `nest` (vector-indexed general knowledge)
-- Procedural memory ≈ skills (external; scanned via `am skill scan`)
+- Procedural memory ≈ skills (external; indexed by the agent runtime, not by an `am skill` subcommand — the `am` CLI has no `skill` command)
 
 We don't claim to *implement* CoALA — we *aligned* our architecture with it.
 

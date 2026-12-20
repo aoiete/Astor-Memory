@@ -3,7 +3,7 @@
 > Common errors and fixes for Astor-Memory.
 
 If your error isn't here, file an issue at https://github.com/aoiete/Astor-Memory/issues with:
-- Output of `am doctor --verbose`
+- Output of `am doctor`
 - Output of `am --version`
 - Reproducible steps
 
@@ -137,13 +137,10 @@ Get-Process | Where-Object {$_.ProcessName -like "*am*"}
 
 ### `am init` succeeds but `am doctor` shows "bus: NOT INITIALIZED"
 
-DB files created but not initialized (no schema applied). Run:
-
-```bash
-am init --force
-```
-
-This re-runs schema migration. Existing data is preserved.
+DB files created but not initialized (no schema applied). `am init` takes
+no arguments — there is no `--force`. Re-run plain `am init` against the
+same `ASTOR_DIR`; it re-runs schema migration and existing data is
+preserved.
 
 ---
 
@@ -151,11 +148,8 @@ This re-runs schema migration. Existing data is preserved.
 
 ### `MemoryWriteError: write failed`
 
-Generic write failure. Run with verbose to see why:
-
-```bash
-am write "test" --verbose
-```
+Generic write failure. There is no `am write --verbose` flag — re-run the
+plain command and read the traceback / server log.
 
 Common causes:
 - Disk full
@@ -166,17 +160,16 @@ Common causes:
 
 Concurrent write contention. Astor-Memory serializes writes via SQLite WAL mode; this error means another process has a write transaction open.
 
-Fix:
-```bash
-# Check for stuck processes
-am doctor --verbose  # shows active transactions
-```
+Fix: find the process holding the write transaction and stop it. There is
+no `am doctor --verbose` and no `am serve --restart`; the server is started
+as `python -m astor_memory.server --port 7803`.
 
-If a previous `am write` was killed mid-write, the DB may be in a locked state. Restart:
+If a previous `am write` was killed mid-write, the DB may be in a locked
+state. Restart:
 
 ```bash
-am serve --restart  # if running as daemon
-# or: kill all am processes and restart
+# stop every process touching ASTOR_DIR, then:
+python -m astor_memory.server --port 7803
 ```
 
 ### `MemoryWriteError: tier 'private' requires user_id`
@@ -187,11 +180,8 @@ You wrote to `tier=private` without specifying which user. Either:
 write("alice's preference", tier="private", user_id="alice")
 ```
 
-Or change the default tier:
-
-```bash
-am config tiers.default=public
-```
+Or pass an explicit tier on the write itself. There is no `tiers.default`
+config key — see [Config keys that actually exist](#config-keys-that-actually-exist).
 
 ---
 
@@ -223,14 +213,16 @@ Three causes:
 
 2. **Cold cache**: first query after restart is slower. Subsequent queries hit NumPy cache.
 
-3. **Large `astor_nest.db`**: > 50 K docs triggers brute-force scaling. Run `am compact` to merge near-duplicates, or upgrade to v2.0 for HNSW.
+3. **Large `astor_nest.db`**: > 50 K docs triggers brute-force scaling. There is
+   no `am compact` subcommand — pruning/merging is driven by the lifecycle
+   config keys and the REST endpoints (`/v1/merge/find`, `/v1/merge/apply`).
+   HNSW is deferred to v2.0.
 
-### Citations don't verify (`am verify <ref>` returns `valid: false`)
+### Citations don't verify
 
-The fact was updated (new `revision_id`) or pruned. Either:
-
-- Use `read()` to get current `references` (latest revision)
-- Increase retention: `am config bus.retention_days=365`
+The fact was updated (new `revision_id`) or pruned. There is no `am verify`
+subcommand — re-read the fact and compare `references` (latest revision) to
+the reference you hold.
 
 ---
 
@@ -238,39 +230,56 @@ The fact was updated (new `revision_id`) or pruned. Either:
 
 ### `am doctor` shows slow forge (latency > 2 seconds)
 
-LLM provider is slow. Either:
+LLM provider is slow. Provider selection is env-driven (see
+[LLM provider errors](#llm-provider-errors)) — there are no `llm.provider`
+or `llm.model` config keys. Either:
 
-1. Switch provider: `am config llm.provider=anthropic` (or whatever's faster in your region)
-2. Use local: `am config llm.provider=ollama` (requires Ollama running locally)
-3. Use faster model: `am config llm.model=gpt-4o-mini` (vs `gpt-4`)
+1. Switch provider by exporting the matching `*_API_KEY` env var.
+2. Use a local model: run Ollama and set `OLLAMA_HOST`.
+3. Use a faster model: `ASTOR_LLM_MODEL=<model>`.
 
 ### Disk usage growing unbounded
 
-Default TTL is 90 days for events. If you have lots of churn, prune:
-
-```bash
-am compact --prune-events-older-than-days=30
-```
-
-Or set in config:
-
-```yaml
-# ~/.astor/config.yaml
-bus:
-  retention_days: 30
-lifecycle:
-  auto_compact: true  # nightly cron
-```
+There is no `am compact` subcommand. Prune/merge via the REST endpoints
+(`/v1/merge/find`, `/v1/merge/apply`) and the lifecycle config keys below.
 
 ### `astor_nest.db` getting too large (> 1 GB)
 
-You have many near-duplicate facts. Run merge:
+You have many near-duplicate facts. Find and merge them:
 
 ```bash
-am compact --merge-threshold=0.85
+curl -X POST http://127.0.0.1:7803/v1/merge/find   -H 'Content-Type: application/json' -d '{}'
+curl -X POST http://127.0.0.1:7803/v1/merge/apply -H 'Content-Type: application/json' -d '{"threshold": 0.85}'
 ```
 
 This consolidates cosine-similar facts. Expect 30-50% size reduction.
+
+### Config keys that actually exist
+
+`am config set` writes **any** key you give it, without validating it —
+so a typo silently does nothing. The keys the code actually reads come from
+`config.py::_default_config`:
+
+```yaml
+astor_dir
+astor_*_path                     # per-store DB paths
+embedding.model
+extract_mode
+rate_limits.*
+memory_thresholds.*
+lifecycle.compact_frequency_hours
+lifecycle.recency_half_life_days
+lifecycle.long_gap_thin_days
+dedup.*
+recall.top_k
+recall.ranking_weights
+skill_timeouts.*
+admin_lock_path
+```
+
+Keys that look plausible but are **dead** (nothing reads them): `tiers.default`,
+`llm.provider`, `llm.model`, `forge.max_concurrent`, `forge.timeout_seconds`,
+`bus.retention_days`, `lifecycle.auto_compact`.
 
 ---
 
@@ -284,28 +293,27 @@ API key not set or wrong. Check:
 echo $OPENAI_API_KEY  # should print a key starting with sk-
 ```
 
-If empty, set:
+If empty, set it and restart the server.
 
-```bash
-export OPENAI_API_KEY=sk-...
-am config llm.provider=openai
-```
-
-Astor-Memory reads from env vars: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `ZHIPU_API_KEY`, `OLLAMA_HOST`.
+Astor-Memory reads provider credentials from env vars
+(`forge/llm_extract.py::PROVIDER_ENV_KEYS`): `OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`, **`GOOGLE_API_KEY`** (the gemini provider does *not*
+read `GEMINI_API_KEY`), `DEEPSEEK_API_KEY`, `ZHIPU_API_KEY`,
+`MINIMAX_API_KEY` (provider `m3`), `OLLAMA_HOST`, plus `OPENAI_BASE_URL`
+and `ASTOR_LLM_MODEL` as optional overrides.
 
 ### `RateLimitError: rate limit exceeded`
 
 Provider rate limit hit. Two fixes:
 
-1. **Use a different provider**: `am config llm.provider=deepseek` (often higher limits)
-2. **Throttle writes**: `am config forge.max_concurrent=2` (vs default 10)
+1. **Use a different provider**: export a different provider's `*_API_KEY`.
+2. **Throttle writes**: there is no `forge.max_concurrent` config key —
+   throttle at the caller, or use the `rate_limits.*` config keys.
 
 ### `TimeoutError: forge took too long`
 
-LLM call > 30 seconds. Either:
-
-- Increase timeout: `am config forge.timeout_seconds=60`
-- Switch to faster model: `am config llm.model=gpt-4o-mini`
+LLM call > 30 seconds. There is no `forge.timeout_seconds` config key —
+use a faster model (`ASTOR_LLM_MODEL`) or switch provider.
 
 ---
 
@@ -390,7 +398,7 @@ am platform list-users  # → look up your user_id's role
 If you're missing an admin role, ask the first_admin to promote you:
 
 ```bash
-am bot promote <your_user_id> --to=admin  # first_admin only
+am bot promote <your_user_id>  # first_admin only
 ```
 
 ### `403 permission_denied` after working fine for days
@@ -410,6 +418,10 @@ tail -50 ~/.astor/logs/astor_server.log  # Linux/Mac
 # or
 Get-Content $ASTOR_DIR (runtime)\logs\astor_server.log -Tail 50  # PowerShell
 ```
+
+<!-- TODO verify: the log path `<ASTOR_DIR>/logs/astor_server.log` could not be
+confirmed against the source. Check where the server actually writes its log
+before relying on these commands. -->
 
 The `astor_check_*` failure detail includes the actor, role, tier, and
 target user_id — that tells you which constraint fired.
@@ -445,6 +457,9 @@ the old ACL bind.
 python $ASTOR_DIR (runtime)\restart.py restart
 ```
 
+<!-- TODO verify: `restart.py` could not be confirmed to exist in the runtime
+tree. Check whether a restart helper ships before relying on this. -->
+
 ---
 
 
@@ -463,77 +478,23 @@ forge: OK (provider=openai, latency=320ms)
 nest:  OK (847 docs, 5 KB vector cache)
 ```
 
-Verbose:
+`am doctor` has **no** `--verbose` and **no** `--repair` flag. The following
+commands described in older versions of this document do **not** exist — the
+`am` CLI has no `verify`, `compact`, `inspect`, `logs`, `benchmark`, `serve`
+or `server` subcommand:
 
-```bash
-am doctor --verbose
-```
+- `am doctor --verbose` / `am doctor --repair`
+- `am verify <ref>`
+- `am compact [...]`
+- `am inspect <reference>`
+- `am logs [--tail|--level|--since]`
+- `am benchmark [...]`
+- `am serve --restart` / `am server stop|start`
 
-Output includes:
-- DB file paths and sizes
-- Active LLM connection status
-- Recent error count from logs
-
-### `am doctor --repair` — auto-fix common issues
-
-```bash
-am doctor --repair
-```
-
-Auto-fixes:
-- Missing indexes (rebuilds)
-- Locked DBs (clears lock files)
-- Stale `astor_forge.db` (clears cache; safe)
-
-Does NOT auto-fix:
-- Schema corruption (requires manual intervention)
-- Provider auth failures (user must fix env vars)
-
-### `am inspect <reference>` — debug a specific fact
-
-```bash
-am inspect f_8a3b2c1d:rev_2
-```
-
-Output:
-
-```
-fact_id: f_8a3b2c1d
-revision_id: 2
-content: "user prefers concise replies"
-scope: long_term
-tier: public
-created_at: 2026-07-15T10:23:45Z
-updated_at: 2026-08-01T14:11:22Z
-access_count: 17
-references: [f_3e1b2f9c, f_7c4d9e0a]
-parent_revision: f_8a3b2c1d:rev_1
-```
-
-### `am logs` — recent activity
-
-```bash
-am logs --tail=100
-```
-
-Output: last 100 log lines (combined bus + forge + nest).
-
-Filter:
-
-```bash
-am logs --level=error --tail=20
-am logs --since=1h
-```
-
-### `am benchmark` — performance check
-
-```bash
-am benchmark --read-queries=100 --write-events=50
-```
-
-Output: throughput numbers (queries/second, writes/second, p50/p95/p99 latency).
-
-Use to compare before/after config changes.
+For fact-level debugging use `GET /v1/fact/<id>/provenance` and
+`GET /v1/fact/<id>/lineage`; for server activity use the server log and
+`GET /v1/audit/health`. Start the server with
+`python -m astor_memory.server --port 7803`.
 
 ---
 
