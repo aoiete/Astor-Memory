@@ -2,8 +2,9 @@
 
 > **Status:** v1.17.115.
 > **124 routes** registered in `astor_memory/server.py`. This document covers all of
-> them; where a response shape is only partially known from the route handler it is
-> marked `<!-- TODO verify -->` rather than guessed.
+> them. Every response shape was traced to a literal `return {...}` in the handler
+> or in the helper it delegates to; where a shape could not be traced that way the
+> entry is marked `<!-- TODO verify -->` rather than guessed.
 
 Base URL: `http://127.0.0.1:7803` (default). The server module and the
 legacy `restart.py` daemon both bind to this port.
@@ -994,8 +995,25 @@ a refusal. The LLM proposes; the rules dispose.
 
 **Body**: `text` (required). Header `X-Astor-Agent` identifies the calling agent.
 
-**Response 200** — `<!-- TODO verify: exact response key set; the handler returns a
-variable `res` rather than a literal dict. -->
+**Response 200** — the `abstract_to_shareable()` result with `signals` stripped by
+the handler and two caller fields added:
+
+```json
+{
+  "shareable": true,
+  "text": "...",
+  "reason": "abstracted",
+  "provider": "minimax/MiniMax-M3",
+  "agent": "claude-code",
+  "provider_preference": "minimax"
+}
+```
+
+`shareable` is `false` (with an empty `text` and a `reason` explaining why) on
+every refusal: no provider configured, provider call failed, proposal too short,
+proposal not grounded in the note, or proposal still classified as private.
+`signals` is only populated on the "still reads as private" refusal, and the
+handler drops it from the response.
 
 **Errors**: `400 text is required`, `403 abstract requires admin`,
 `503 astor_init_acl required`.
@@ -1053,8 +1071,23 @@ Episodes store raw conversation text plus the fact ids derived from it.
 
 **Query**: `tier` (default `public`), `user_id`.
 
-**Response 200** — the episode row. <!-- TODO verify: exact key set; handler
-returns the DB row (`ep`) directly. -->
+**Response 200** — the episode row, verbatim from `read_episode()`:
+
+```json
+{
+  "id": 12,
+  "namespace": "public",
+  "user_id": "",
+  "tier": "public",
+  "session_id": "",
+  "raw_text": "...",
+  "derived_fact_ids": [41, 42],
+  "entities_json": [],
+  "created_at": "2026-12-01T10:00:00"
+}
+```
+
+`derived_fact_ids` and `entities_json` are parsed JSON arrays, not strings.
 
 **Errors**: `404 episode not found`.
 
@@ -1139,8 +1172,21 @@ returns the DB row (`ep`) directly. -->
 
 **Body**: `tier` (default `public`), `context`, `user_id`.
 
-**Response 200** — <!-- TODO verify: exact response shape; handler returns the
-skill runner's `result` object directly. -->
+**Response 200** — the skill's own result dict. `Skill.invoke()` always adds
+`ok` (default `true`), `skill` (the skill name) and `elapsed_ms`; a skill that
+raises returns `{"ok": false, "skill": ..., "error": "<Type>: <msg>",
+"elapsed_ms": ...}` instead. Built-in bodies:
+
+| Skill | Keys |
+|---|---|
+| `coref_resolve` | `original`, `resolved`, `changed`, `resolutions[{pronoun, replaced_with, position, lang}]`, `antecedents_used`, `window` |
+| `path_score` | `direct`, `path`, `boost`, `chain`, `depth_used` |
+| `bitemporal_invalidate` | `ok`, `fact_id`, `valid_until`, `invalidated_by`, `reason` (or `ok: false, error`) |
+| `episode_link` | `ok`, `episode_id`, `fact_id` (or `ok: false, error`) |
+
+An unknown skill name returns `{"ok": false, "error": "skill not found: <name>"}`
+(no `skill` / `elapsed_ms`) with status **400**. Any `ok: false` result is a 400,
+so `ok` — not the HTTP status alone — is the success signal.
 
 ---
 
@@ -1201,8 +1247,16 @@ row.
 
 **Body**: `fact_id` (int, required), `replaced_by_fact_id`, `tier`, `reason`.
 
-**Response 200** — <!-- TODO verify: exact response key set; handler returns the
-store's `result` object. -->
+**Response 200** —
+
+```json
+{"ok": true, "fact_id": 42, "valid_until": "2026-12-01T10:00:00", "invalidated_by": null, "reason": "superseded"}
+```
+
+Idempotent: invalidating an already-invalidated fact returns the same keys with
+`reason: "already_invalid"` and the original `valid_until`. `ok: false` (with an
+`error` string, e.g. `fact 42 not found or tombstoned`) comes back with status
+**400**, not 200.
 
 **Errors**: `400 fact_id required (int)`.
 
@@ -1214,8 +1268,31 @@ Return the full temporal lifecycle for one fact.
 
 **Query**: `tier`, `user_id`.
 
-**Response 200** — <!-- TODO verify: exact response key set; handler returns the
-lifecycle `info` object. -->
+**Response 200** —
+
+```json
+{
+  "fact_id": 42,
+  "content_preview": "first 120 chars of the fact",
+  "kind": "lesson",
+  "importance": 0.7,
+  "created_at": "2026-11-01T10:00:00",
+  "valid_from": "2026-11-01T10:00:00",
+  "valid_until": null,
+  "invalidated_by": null,
+  "invalidated_at": null,
+  "invalidated_reason": null,
+  "tombstoned": false,
+  "tombstoned_at": null,
+  "lifetime_seconds": null,
+  "is_active": true
+}
+```
+
+`content_preview` is truncated to 120 characters. `lifetime_seconds` is
+`valid_until` (or `tombstoned_at`) minus `valid_from` (or `created_at`) when both
+ends parse as ISO timestamps, otherwise `null`. `is_active` is
+`valid_until IS NULL AND NOT tombstoned`.
 
 **Errors**: `404 fact not found`.
 
@@ -1243,8 +1320,17 @@ Cascade forget: tombstone + remove graph edges + clean entity refs.
 
 **Body**: `fact_id` (int, required), `tier`, `user_id`.
 
-**Response 200** — <!-- TODO verify: exact response key set; handler returns the
-store's `result` object. -->
+**Response 200** —
+
+```json
+{"ok": true, "fact_id": 42, "graph_edges": 3, "entities_cleaned": 2}
+```
+
+`graph_edges` is the number of `conversation_graph` rows deleted (0 when the
+table is absent), `entities_cleaned` the number of other facts whose
+`entities_json` was rewritten. A fact that is already tombstoned returns
+`{"ok": true, "fact_id": 42, "note": "already tombstoned"}` instead — no count
+keys. `ok: false` (e.g. `fact 42 not found`) comes back with status **400**.
 
 **Errors**: `400 fact_id required (int)`, `403 cross_user_forbidden`.
 
@@ -1534,8 +1620,28 @@ Look up prior art for an operation that just failed.
 | `min_similarity` | no | 0.87 | drop weaker matches |
 | `peer_fanout` | no | node default | ask the peer network when local is empty |
 
-**Response 200** — <!-- TODO verify: exact response key set; handler returns the
-precedent module's `result` object. -->
+**Response 200** — `find_precedent()` result:
+
+```json
+{
+  "found": true,
+  "count": 1,
+  "results": [
+    {"fact_id": 91, "kind": "success_pattern", "similarity": 0.886, "tier": "public", "content": "..."}
+  ],
+  "query": "...",
+  "kinds": ["failure_pattern", "success_pattern", "lesson", "postmortem", "procedure", "experience"],
+  "peer": {"enabled": false, "results": [], "per_peer": [], "peer_count": 0, "reason": "node_switch_off"}
+}
+```
+
+`found: false` is a real answer — nothing is known about this failure yet.
+Early-return paths (empty query, no wanted kinds, no scored candidates) omit
+`kinds` and `peer`; the embedding-failure path adds `"error": "embedding_failed"`.
+A local hit row has `fact_id`, `kind`, `similarity` (rounded to 4 dp), `tier`,
+`content`. A row that came from the peer network instead has `fact_id`, `kind`,
+`peer_relevance`, `tier: "peer_public"`, `content`, `source: "peer:<id>"` and a
+locally re-scored `similarity`.
 
 **Errors**: `500 precedent_failed`.
 
@@ -2197,9 +2303,22 @@ Run the reflection pipeline. **First_admin only** — destructive
 `min_size` (default 2), `max_clusters` (default 50), `kinds` (default `null` =
 all kinds).
 
-**Response 200** — `{clusters_found, clusters_merged, ...}`
-<!-- TODO verify: full response key set; handler returns the reflection module's
-`result` object. -->
+**Response 200**
+
+```json
+{
+  "clusters_found": 3,
+  "clusters_merged": 2,
+  "facts_deprecated": 5,
+  "merge_log": [
+    {"winner_id": 88, "merged_from": [84, 86], "preview": "first 200 chars of the merged content", "deprecated_count": 2}
+  ]
+}
+```
+
+`merge_log` is one entry per merged cluster; `preview` is the merged content
+truncated to 200 characters. Nothing to merge ⇒ all counters `0` and an empty
+`merge_log`.
 
 **Pipeline** (Select → Merge → Deprecate):
 1. **Select** — group facts by (kind, scope_type); cluster facts sharing
@@ -2694,5 +2813,6 @@ This document is updated alongside the code. If you find a mismatch:
 2. Compare against `astor_memory/server.py` `@app.route` decorators
 3. File an issue with the actual vs documented behavior
 
-Response shapes that were not read out of a literal `jsonify({...})` in the
-handler are marked `<!-- TODO verify -->` in this document rather than guessed.
+Every response shape in this document was traced to a literal `return {...}` in
+the handler or in the helper it delegates to. A shape that cannot be traced that
+way is marked `<!-- TODO verify -->` rather than guessed.

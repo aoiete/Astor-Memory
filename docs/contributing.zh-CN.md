@@ -23,7 +23,7 @@
 7. [多源咨询示例（P-MULTISRC-002）](#7-多源咨询示例p-multisrc-002)
 8. [Cron 角色强制（P-CRON-DATA-010）](#8-cron-角色强制p-cron-data-010)
 9. [去重实现（P-DEDUPE-014）](#9-去重实现p-dedupe-014)
-10. [PR 流程](#pr-流程)
+10. [PR 流程](#10-pr-流程)
 
 ---
 

@@ -1,8 +1,9 @@
 # REST API 参考
 
 > **状态:** v1.17.115。
-> `astor_memory/server.py` 中注册了 **124 个路由**。本文档覆盖全部路由；当某个响应
-> 结构只能从路由处理函数部分推断时，会标记 `<!-- TODO verify -->` 而不是猜测。
+> `astor_memory/server.py` 中注册了 **124 个路由**。本文档覆盖全部路由。每个响应结构
+> 都追溯到了处理函数或它所委托的 helper 里的字面量 `return {...}`；无法这样追溯的条目
+> 会标记 `<!-- TODO verify -->` 而不是猜测。
 
 基础 URL：`http://127.0.0.1:7803`（默认）。server 模块和旧版 `restart.py` 守护进程
 都绑定在这个端口上。
@@ -24,20 +25,20 @@
    - [`GET /v1/context`](#get-v1context)
    - [`GET /v1/identity`](#get-v1identity)
 4. [Facts (`/v1/fact/*`)](<#facts-v1fact>)
-   - [`GET /v1/fact/<id>`](#get-v1factid)
-   - [`POST /v1/fact/<id>/set_status`](#post-v1factidset_status)
+   - [`GET /v1/fact/<id>`](#get-v1factid--v11730)
+   - [`POST /v1/fact/<id>/set_status`](#post-v1factidset_status--v11668-ship-b-1)
    - [`POST /v1/fact/<id>/distill`](#post-v1factiddistill)
    - [`POST /v1/fact/<id>/distill_auto`](#post-v1factiddistill_auto)
-   - [`GET /v1/fact/<id>/provenance`](#get-v1factidprovenance)
-   - [`POST /v1/fact/<id>/provenance`](#post-v1factidprovenance)
-   - [`GET /v1/fact/<id>/lineage`](#get-v1factidlineage)
-   - [`GET /v1/fact/<id>/graph.dot`](#get-v1factidgraphdot)
-   - [`GET /v1/fact/<id>/versions`](#get-v1factidversions)
-   - [`POST /v1/fact/<id>/restore`](#post-v1factidrestore)
+   - [`GET /v1/fact/<id>/provenance`](#get-v1factidprovenance--opt3-6)
+   - [`POST /v1/fact/<id>/provenance`](#post-v1factidprovenance--opt3-6)
+   - [`GET /v1/fact/<id>/lineage`](#get-v1factidlineage--opt3-6)
+   - [`GET /v1/fact/<id>/graph.dot`](#get-v1factidgraphdot--opt3-6)
+   - [`GET /v1/fact/<id>/versions`](#get-v1factidversions--opt3-6)
+   - [`POST /v1/fact/<id>/restore`](#post-v1factidrestore--opt3-6)
 5. [可见性 + distill 治理](#可见性--distill-治理)
    - [`POST /v1/visibility/check`](#post-v1visibilitycheck)
    - [`POST /v1/visibility/abstract`](#post-v1visibilityabstract)
-   - [`POST /v1/admin/user/<user_id>/toggle_distill`](#post-v1adminuseruser_idtoggle_distill)
+   - [`POST /v1/admin/user/<user_id>/toggle_distill`](#post-v1adminuseruser_idtoggle_distill--v11630)
 6. [Episodes (`/v1/episode/*`)](<#episodes-v1episode>)
    - [`POST /v1/episode`](#post-v1episode)
    - [`GET /v1/episode/<id>`](#get-v1episodeid)
@@ -56,17 +57,17 @@
    - [`POST /v1/bitemporal/active`](#post-v1bitemporalactive)
    - [`POST /v1/bitemporal/cascade_forget`](#post-v1bitemporalcascade_forget)
 9. [Chat chunks (`/v1/chat/*`)](<#chat-chunks-v1chat>)
-   - [`POST /v1/chat/ingest`](#post-v1chatingest)
+   - [`POST /v1/chat/ingest`](#post-v1chatingest--v11666-ship-p24-1)
    - [`POST /v1/chat/recall`](#post-v1chatrecall)
-   - [`POST /v1/chat/cluster/rebuild`](#post-v1chatclusterrebuild)
+   - [`POST /v1/chat/cluster/rebuild`](#post-v1chatclusterrebuild--v11668-ship-b-2)
    - [`POST /v1/chat/cluster/recall`](#post-v1chatclusterrecall)
 10. [结构化召回面](#结构化召回面)
-    - [`GET /v1/mental_model`](#get-v1mental_model)
+    - [`GET /v1/mental_model`](#get-v1mental_model--ship-p11-v11536)
     - [`GET /v1/mental_model/list`](#get-v1mental_modellist)
-    - [`GET /v1/knowledge_page`](#get-v1knowledge_page)
+    - [`GET /v1/knowledge_page`](#get-v1knowledge_page--ship-p31-v11539)
     - [`GET /v1/knowledge_page/list`](#get-v1knowledge_pagelist)
     - [`POST /v1/knowledge_page/upsert`](#post-v1knowledge_pageupsert)
-    - [`GET /v1/graph_recall`](#get-v1graph_recall)
+    - [`GET /v1/graph_recall`](#get-v1graph_recall--ship-p12-v11537)
     - [`GET /v1/graph_recall/entities`](#get-v1graph_recallentities)
     - [`POST /v1/consult`](#post-v1consult)
     - [`POST /v1/precedent`](#post-v1precedent)
@@ -76,7 +77,7 @@
 12. [Bindings + API keys (`/v1/binding/*`)](<#bindings--api-keys-v1binding>)
 13. [Grants（跨用户私有访问）](#grants跨用户私有访问)
 14. [Auto-link (v1.2.3)](#auto-link-v123--2026-08-16)
-15. [级联写入队列](#级联写入队列-v120--2026-08-16)
+15. [级联写入队列](#级联写入队列--v120--2026-08-16)
 16. [生命周期：dedup + merge](#生命周期dedup--merge)
 17. [Reflection + 失败闭环](#reflection--失败闭环)
 18. [Stats、health + audit](#statshealth--audit)
@@ -753,7 +754,7 @@ scope 中。tier 不可读时返回 **403**。
 
 与 `/distill` 相同的处理函数和响应结构，但 ACL 闸门是 **user-self** 而不是
 admin：拥有 `distill_opt_in=1`（见
-[`POST /v1/admin/user/<user_id>/toggle_distill`](#post-v1adminuseruser_idtoggle_distill)）
+[`POST /v1/admin/user/<user_id>/toggle_distill`](#post-v1adminuseruser_idtoggle_distill--v11630)）
 的用户可以把自己**自己的**事实蒸馏成 commons。尝试蒸馏别的用户的事实返回
 `403 can_only_distill_own_facts`。
 
@@ -969,8 +970,24 @@ key。该提案在返回前会由守护写入路径的同一套规则判定，�
 
 **Body**：`text`（必需）。Header `X-Astor-Agent` 标识调用方 agent。
 
-**Response 200** —— `<!-- TODO verify: exact response key set; the handler returns a
-variable `res` rather than a literal dict. -->`
+**Response 200** —— `abstract_to_shareable()` 的返回值，handler 会去掉
+`signals` 并补上两个调用方字段：
+
+```json
+{
+  "shareable": true,
+  "text": "...",
+  "reason": "abstracted",
+  "provider": "minimax/MiniMax-M3",
+  "agent": "claude-code",
+  "provider_preference": "minimax"
+}
+```
+
+任何拒绝情况下 `shareable` 为 `false`（`text` 为空，`reason` 说明原因）：没有
+配置 provider、provider 调用失败、提案太短、提案未落在原笔记的用词上、或提案
+仍被判为私有。`signals` 只在「仍读作私有」这一种拒绝里被填充，且 handler 会把它
+从响应里删掉。
 
 **错误**：`400 text is required`、`403 abstract requires admin`、
 `503 astor_init_acl required`。
@@ -1027,8 +1044,23 @@ Episodes 存储原始对话文本以及由它派生出的 fact ids。
 
 **Query**：`tier`（默认 `public`）、`user_id`。
 
-**Response 200** —— episode 行。<!-- TODO verify: exact key set; handler
-returns the DB row (`ep`) directly. -->
+**Response 200** —— episode 行，原样来自 `read_episode()`：
+
+```json
+{
+  "id": 12,
+  "namespace": "public",
+  "user_id": "",
+  "tier": "public",
+  "session_id": "",
+  "raw_text": "...",
+  "derived_fact_ids": [41, 42],
+  "entities_json": [],
+  "created_at": "2026-12-01T10:00:00"
+}
+```
+
+`derived_fact_ids` 和 `entities_json` 是已解析的 JSON 数组，不是字符串。
 
 **错误**：`404 episode not found`。
 
@@ -1113,8 +1145,21 @@ returns the DB row (`ep`) directly. -->
 
 **Body**：`tier`（默认 `public`）、`context`、`user_id`。
 
-**Response 200** —— <!-- TODO verify: exact response shape; handler returns the
-skill runner's `result` object directly. -->
+**Response 200** —— skill 自身返回的 dict。`Skill.invoke()` 总会补上 `ok`
+（默认 `true`）、`skill`（skill 名）和 `elapsed_ms`；若 skill 抛异常，则返回
+`{"ok": false, "skill": ..., "error": "<Type>: <msg>", "elapsed_ms": ...}`。
+内置 skill 的返回字段：
+
+| Skill | 字段 |
+|---|---|
+| `coref_resolve` | `original`、`resolved`、`changed`、`resolutions[{pronoun, replaced_with, position, lang}]`、`antecedents_used`、`window` |
+| `path_score` | `direct`、`path`、`boost`、`chain`、`depth_used` |
+| `bitemporal_invalidate` | `ok`、`fact_id`、`valid_until`、`invalidated_by`、`reason`（或 `ok: false, error`） |
+| `episode_link` | `ok`、`episode_id`、`fact_id`（或 `ok: false, error`） |
+
+未知的 skill 名返回 `{"ok": false, "error": "skill not found: <name>"}`（没有
+`skill` / `elapsed_ms`），状态码 **400**。任何 `ok: false` 的结果都是 400，所以
+判断成功要看 `ok`，不能只看 HTTP 状态码。
 
 ---
 
@@ -1173,8 +1218,16 @@ skill runner's `result` object directly. -->
 
 **Body**：`fact_id`（int，必需）、`replaced_by_fact_id`、`tier`、`reason`。
 
-**Response 200** —— <!-- TODO verify: exact response key set; handler returns the
-store's `result` object. -->
+**Response 200** ——
+
+```json
+{"ok": true, "fact_id": 42, "valid_until": "2026-12-01T10:00:00", "invalidated_by": null, "reason": "superseded"}
+```
+
+幂等：对已失效的事实再次调用，返回同样的字段，但 `reason` 为
+`"already_invalid"`，`valid_until` 保持原来的值。`ok: false`（带一个 `error`
+字符串，例如 `fact 42 not found or tombstoned`）返回的状态码是 **400**，不是
+200。
 
 **错误**：`400 fact_id required (int)`。
 
@@ -1186,8 +1239,30 @@ store's `result` object. -->
 
 **Query**：`tier`、`user_id`。
 
-**Response 200** —— <!-- TODO verify: exact response key set; handler returns the
-lifecycle `info` object. -->
+**Response 200** ——
+
+```json
+{
+  "fact_id": 42,
+  "content_preview": "first 120 chars of the fact",
+  "kind": "lesson",
+  "importance": 0.7,
+  "created_at": "2026-11-01T10:00:00",
+  "valid_from": "2026-11-01T10:00:00",
+  "valid_until": null,
+  "invalidated_by": null,
+  "invalidated_at": null,
+  "invalidated_reason": null,
+  "tombstoned": false,
+  "tombstoned_at": null,
+  "lifetime_seconds": null,
+  "is_active": true
+}
+```
+
+`content_preview` 截断到 120 个字符。`lifetime_seconds` 是 `valid_until`（或
+`tombstoned_at`）减去 `valid_from`（或 `created_at`）；两端都能解析为 ISO 时间戳
+时才有值，否则为 `null`。`is_active` 即 `valid_until IS NULL AND NOT tombstoned`。
 
 **错误**：`404 fact not found`。
 
@@ -1215,8 +1290,16 @@ lifecycle `info` object. -->
 
 **Body**：`fact_id`（int，必需）、`tier`、`user_id`。
 
-**Response 200** —— <!-- TODO verify: exact response key set; handler returns the
-store's `result` object. -->
+**Response 200** ——
+
+```json
+{"ok": true, "fact_id": 42, "graph_edges": 3, "entities_cleaned": 2}
+```
+
+`graph_edges` 是删除的 `conversation_graph` 行数（该表不存在时为 0），
+`entities_cleaned` 是被改写 `entities_json` 的其他事实数。若该事实已经打了
+tombstone，返回的是 `{"ok": true, "fact_id": 42, "note": "already tombstoned"}`
+——没有计数字段。`ok: false`（例如 `fact 42 not found`）的状态码是 **400**。
 
 **错误**：`400 fact_id required (int)`、`403 cross_user_forbidden`。
 
@@ -1504,8 +1587,27 @@ success_pattern + failure_pattern + lesson 命中 → agent 阅读以前什么�
 | `min_similarity` | 否 | 0.87 | 丢弃更弱的匹配 |
 | `peer_fanout` | 否 | 节点默认 | 本地为空时询问 peer 网络 |
 
-**Response 200** —— <!-- TODO verify: exact response key set; handler returns the
-precedent module's `result` object. -->
+**Response 200** —— `find_precedent()` 的返回值：
+
+```json
+{
+  "found": true,
+  "count": 1,
+  "results": [
+    {"fact_id": 91, "kind": "success_pattern", "similarity": 0.886, "tier": "public", "content": "..."}
+  ],
+  "query": "...",
+  "kinds": ["failure_pattern", "success_pattern", "lesson", "postmortem", "procedure", "experience"],
+  "peer": {"enabled": false, "results": [], "per_peer": [], "peer_count": 0, "reason": "node_switch_off"}
+}
+```
+
+`found: false` 是一个真实的答案——目前对这个失败一无所知。提前返回的分支
+（query 为空、没有命中的 kind、没有候选）不会带 `kinds` 和 `peer`；embedding
+失败的分支会多一个 `"error": "embedding_failed"`。本地命中的行有 `fact_id`、
+`kind`、`similarity`（保留 4 位小数）、`tier`、`content`。来自 peer 网络的行则是
+`fact_id`、`kind`、`peer_relevance`、`tier: "peer_public"`、`content`、
+`source: "peer:<id>"`，以及本地重新打分的 `similarity`。
 
 **错误**：`500 precedent_failed`。
 
@@ -2144,9 +2246,21 @@ am cascade purge [--status=succeeded|failed|pending] [--older-than-days=N]
 `min_size`（默认 2）、`max_clusters`（默认 50）、`kinds`（默认 `null` = 所有
 kind）。
 
-**Response 200** —— `{clusters_found, clusters_merged, ...}`
-<!-- TODO verify: full response key set; handler returns the reflection module's
-`result` object. -->
+**Response 200**
+
+```json
+{
+  "clusters_found": 3,
+  "clusters_merged": 2,
+  "facts_deprecated": 5,
+  "merge_log": [
+    {"winner_id": 88, "merged_from": [84, 86], "preview": "first 200 chars of the merged content", "deprecated_count": 2}
+  ]
+}
+```
+
+`merge_log` 每个被合并的簇一条；`preview` 是合并后内容截断到 200 个字符。没有
+可合并的东西时，三个计数都是 `0`，`merge_log` 为空数组。
 
 **流水线**（Select → Merge → Deprecate）：
 1. **Select** —— 按 (kind, scope_type) 给事实分组；把共享 ≥3 个独特 token 的
@@ -2625,6 +2739,6 @@ recent_facts、importance_histogram + health。进程内缓存 5 分钟，以避
 2. 对照 `astor_memory/server.py` 的 `@app.route` 装饰器
 3. 用实际行为 vs 文档行为提交 issue
 
-凡是没有从处理函数里字面量 `jsonify({...})` 读出来的响应结构，本文档一律标记
-`<!-- TODO verify -->` 而不是猜测。
+本文档中的每个响应结构都追溯到了处理函数或它所委托的 helper 里的字面量
+`return {...}`。无法这样追溯的结构会标记 `<!-- TODO verify -->` 而不是猜测。
 
