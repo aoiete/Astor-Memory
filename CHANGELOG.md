@@ -1,3 +1,29 @@
+## 1.17.116
+
+### Changed (breaking)
+- **`am peer trust` now takes a subcommand.** The positional form
+  `am peer trust <peer_id> <score>` is replaced by
+  `am peer trust set <peer_id> <score>`; the old form exits with an argparse
+  error naming the four valid choices. `bump <peer_id> <delta>`, `decay` and
+  `show <peer_id>` are registered for the first time — their handlers existed
+  since v1.15.23 but were never added to the parser, so `am peer trust --help`
+  listed only `peer_id score` and **no decay sweep had ever run**. Trust
+  decay was documented as an admin sweep for three minor versions while
+  nothing invoked `decay_peer_trust` outside tests. `cmd_peer_trust_show`
+  also gained its missing `return 0`.
+- Docs updated (EN + zh-CN): `docs/peer-network.md` and its Chinese version
+  drop the "may not be registered" TODO and record the breaking change.
+
+### Docs
+- API reference now covers all 124 routes in `astor_memory/server.py`
+  (previously 22), including the write-path `related_lessons` and read-path
+  `meta_recall` fields, and a new "Authentication and global gates" section.
+- 18 documents that had no Chinese version now have one; `api.zh-CN.md`,
+  `cli.zh-CN.md`, `agent-adapters.zh-CN.md` and `README.zh-CN.md` were
+  brought up to parity with their English sources.
+- Removed 10 CLI commands, 7 config keys and one environment variable that
+  the docs named but the code does not implement.
+
 ## 1.17.115
 
 ### Added

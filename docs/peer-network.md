@@ -191,7 +191,7 @@ Response:
 |---|---|---|
 | List friends (with trust + allow_search flag) | `GET /v1/peer/list?kind=&min_trust=` | `am peer friend list` |
 | Add friend (trust, endpoint, pubkey, alias) | `POST /v1/peer/add` | `am peer friend add` |
-| Update trust | `POST /v1/peer/<pid>/trust` | `am peer trust <peer_id> <score>` |
+| Update trust | `POST /v1/peer/<pid>/trust` | `am peer trust set <peer_id> <score>` |
 | Opt in: allow my friends to search my public tier | `POST /v1/peer/<pid>/allow-search` | `am peer allow-search` |
 | Revoke opt-in | `POST /v1/peer/<pid>/allow-search {allow:false}` | `am peer unallow-search` |
 | Blacklist | `POST /v1/peer/<pid>/blacklist` | `am peer blacklist` |
@@ -351,25 +351,18 @@ separate from this.
 Decay is **admin-initiated only** (no auto-cron) to keep the trust
 surface auditable:
 
-<!-- TODO verify: `am peer trust decay` / `show` / `bump` could NOT be
-confirmed to work. `cmd_peer_trust_decay` / `_show` / `_bump` exist in
-`cli/main.py` (~lines 7442 / 7453 / 7471) but are never registered with the
-argparse parser — `am peer trust --help` only lists `peer_id score`. Either
-the registration is missing (a code bug) or these subcommands were never
-shipped. Do not treat the three commands below as usable until this is
-resolved. -->
-
 ```bash
-am peer trust decay  # sweep stale peers        -- may not be registered
-am peer trust show <peer_id>  # state + age + errors -- may not be registered
-am peer trust bump <peer_id> <delta>  # manual override -- may not be registered
+am peer trust decay                    # sweep peers stale past DECAY_DAYS down by 5
+am peer trust show <peer_id>           # trust + error counter + age + decay eligibility
+am peer trust bump <peer_id> <delta>   # signed delta, clamped 0..100
+am peer trust set <peer_id> <score>    # set a peer's trust score directly
 ```
 
-The registered trust command is:
-
-```bash
-am peer trust <peer_id> <score>   # set a peer's trust score directly
-```
+> **Breaking change in v1.17.116.** `am peer trust <peer_id> <score>` is gone;
+> the positional form is now `am peer trust set <peer_id> <score>`. The
+> `bump` / `decay` / `show` handlers existed since v1.15.23 but were never
+> registered with the argparse parser, so no decay sweep had ever run — they
+> are real subcommands as of v1.17.116.
 
 ---
 

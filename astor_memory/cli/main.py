@@ -1004,7 +1004,10 @@ def main(argv: list[str] | None = None) -> int:
     # am peer friend add <peer_id> [--alias=X] [--trust=N] [--pubkey=B]
     # am peer friend list [--kind=friend|blacklist|whitelist|pending]
     # am peer friend remove <peer_id>
-    # am peer trust <peer_id> <0-100>
+    # am peer trust set <peer_id> <0-100>
+    # am peer trust bump <peer_id> <delta>
+    # am peer trust decay
+    # am peer trust show <peer_id>
     # am peer blacklist <peer_id> [--reason="..."]
     # am peer export [--out=path.yaml]
     # am peer import <path.yaml> [--strategy=skip|overwrite|merge]
@@ -1071,10 +1074,33 @@ def main(argv: list[str] | None = None) -> int:
     friend_remove.set_defaults(func=cmd_peer_friend_remove)
 
     peer_trust = peer_sub.add_parser('trust',
-        help='Update trust score for a peer')
-    peer_trust.add_argument('peer_id', help='Peer ID')
-    peer_trust.add_argument('score', type=int, help='New trust score (0-100)')
-    peer_trust.set_defaults(func=cmd_peer_trust)
+        help='Read or change a peer trust score')
+    # v1.17.116: the positional `am peer trust <peer_id> <score>` form is gone.
+    # bump/decay/show handlers existed since v1.15.23 but were never registered,
+    # so trust never decayed; they are subcommands now and `set` takes the old
+    # positional form's place.
+    trust_sub = peer_trust.add_subparsers(dest='trust_action', required=True)
+
+    trust_set = trust_sub.add_parser('set',
+        help='Set a peer trust score (0-100)')
+    trust_set.add_argument('peer_id', help='Peer ID')
+    trust_set.add_argument('score', type=int, help='New trust score (0-100)')
+    trust_set.set_defaults(func=cmd_peer_trust)
+
+    trust_bump = trust_sub.add_parser('bump',
+        help='Add a signed delta to a peer trust score (clamped 0..100)')
+    trust_bump.add_argument('peer_id', help='Peer ID')
+    trust_bump.add_argument('delta', type=int, help='Signed delta, e.g. 5 or -3')
+    trust_bump.set_defaults(func=cmd_peer_trust_bump)
+
+    trust_decay = trust_sub.add_parser('decay',
+        help='Sweep peers stale past DECAY_DAYS down by 5')
+    trust_decay.set_defaults(func=cmd_peer_trust_decay)
+
+    trust_show = trust_sub.add_parser('show',
+        help='Show a peer trust score, error counter and age')
+    trust_show.add_argument('peer_id', help='Peer ID')
+    trust_show.set_defaults(func=cmd_peer_trust_show)
 
     peer_audit = peer_sub.add_parser('audit',
         help='Show audit log feed for a peer (Ship I)')
@@ -6635,7 +6661,7 @@ def cmd_peer_friend_remove(args) -> int:
 
 
 def cmd_peer_trust(args) -> int:
-    """v1.14.68 (Phase 2): update trust for a peer."""
+    """v1.14.68 (Phase 2): set trust for a peer. Registered as `trust set`."""
     from .._internal.peer_relationships import update_trust
     try:
         result = update_trust(args.peer_id, args.score)
@@ -7497,6 +7523,7 @@ def cmd_peer_trust_show(args) -> int:
                       f'trust={max(DEFAULT_TRUST, int(p["trust"]) - 5)})')
         except Exception:
             pass
+    return 0
 
 
 

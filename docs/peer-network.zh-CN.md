@@ -321,10 +321,16 @@ peer 网络。这个开关把它变成了节点级决策。
 
 衰减**只能由 admin 发起**（无自动 cron），以保持信任面的可审计性：
 ```bash
-am peer trust decay  # sweep stale peers
-am peer trust show <peer_id>  # display state + age + error count
-am peer trust bump <peer_id> <delta>  # manual override
+am peer trust decay                    # 扫描超过 DECAY_DAYS 未更新的 peer，信任 -5
+am peer trust show <peer_id>           # 信任值 + 错误计数 + 距上次更新天数 + 是否可衰减
+am peer trust bump <peer_id> <delta>   # 带符号增量，clamp 0..100
+am peer trust set <peer_id> <score>    # 直接设置信任值
 ```
+
+> **v1.17.116 破坏性变更。** `am peer trust <peer_id> <score>` 已移除，位置参数形式改为
+> `am peer trust set <peer_id> <score>`。`bump` / `decay` / `show` 的处理函数从 v1.15.23
+> 起就存在，但从未注册到 argparse parser，所以衰减扫描从未真正跑过——v1.17.116 起它们是
+> 真实可用的子命令。
 
 ---
 
