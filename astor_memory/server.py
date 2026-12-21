@@ -4899,6 +4899,19 @@ def create_app(astor_dir: str | None = None) -> Flask:
         # (extractor.py:627-640) 就是这么发的:
         #     body['metadata'] = {..., 'importance': ..., 'outcome': ..., 'kind': ...}
         _w_meta = body.get('metadata') if isinstance(body.get('metadata'), dict) else {}
+        # v1.17.117: the caller may declare which model produced this fact.
+        # SIM (arXiv:2611.18856) measured a harness evolved on one model
+        # scoring 0.60-5.48 points below the target model's own starting point,
+        # so "which model was this recorded on" is load-bearing provenance for
+        # any cross-model reuse. Absent -> nothing is stored, nothing invented.
+        _policy_model = body.get('policy_model')
+        if not isinstance(_policy_model, str) or not _policy_model.strip():
+            _policy_model = _w_meta.get('policy_model')
+        _policy_meta = (
+            {'policy_model': _policy_model.strip()[:64]}
+            if isinstance(_policy_model, str) and _policy_model.strip()
+            else None
+        )
         if not _explicit_kind:
             _explicit_kind = _w_meta.get('kind')
         if _explicit_kind and not _auto_filled_kind and facts:
@@ -5194,6 +5207,8 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 # extractor, if it produced one).
                 event_date=_ed_val,
                 event_date_precision=_ed_prec,
+                # v1.17.117: writer-declared policy model, or None.
+                metadata=_policy_meta,
             )
             # v1.16.92: evidence-gated scope. 显式传了 scope 就尊重调用方;
             # 否则按证据分级 (nest/scope_policy.py) —— 门槛最低的一层落

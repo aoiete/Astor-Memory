@@ -1,3 +1,17 @@
+## 1.17.117
+
+### Added
+- **`policy_model` provenance on facts and precedent results.** A recipe
+  recorded while running one model does not transfer to another for free: SIM
+  (arXiv:2611.18856) measured a harness evolved on one model scoring 0.60-5.48
+  points *below* the target model's own starting point. astor had no field for
+  "which model produced this". `/v1/write` now accepts an optional
+  `policy_model` (top-level or inside `metadata`), stores it in the canonical
+  metadata blob, and `find_precedent` reports it on every result — including
+  rows fanned out from a peer, when the remote node sends one. Absent or
+  blank means nothing is stored and the result carries `null`; the field
+  never invents provenance. Values are stripped and capped at 64 chars.
+
 ## 1.17.116
 
 ### Changed (breaking)

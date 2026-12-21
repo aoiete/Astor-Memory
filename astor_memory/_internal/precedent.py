@@ -167,6 +167,8 @@ def find_precedent(
             'similarity': round(float(sim), 4),
             'tier': row['tier'],
             'content': row['content'],
+            # v1.17.117: which model produced this recipe, or None.
+            'policy_model': row.get('policy_model'),
         })
         if len(results) >= limit:
             break
@@ -277,6 +279,9 @@ def _peer_precedent(query: str, limit: int, peer_fanout: bool | None,
             'tier': 'peer_public',
             'content': content,
             'source': 'peer:%s' % peer_id,
+            # v1.17.117: pass the remote node's declared provenance through
+            # when it sends one; None otherwise.
+            'policy_model': _policy_model_of(row.get('metadata')),
         })
 
     # The peer scores its hits with its own relevance measure, which is not
@@ -296,8 +301,37 @@ def _peer_precedent(query: str, limit: int, peer_fanout: bool | None,
     }
 
 
+def _policy_model_of(metadata: Any) -> str | None:
+    """Read the writer-declared policy model out of a canonical metadata blob.
+
+    v1.17.117. A recipe recorded while running one model does not transfer to
+    another for free -- SIM (arXiv:2611.18856) measured a harness evolved on
+    one model scoring 0.60-5.48 points *below* the target model's own starting
+    point. The provenance that makes that judgement possible is "which model
+    produced this", and astor had no field for it.
+
+    Returns None for the overwhelmingly common case where the writer never
+    declared one, so this never invents provenance.
+    """
+    if not metadata:
+        return None
+    try:
+        if isinstance(metadata, str):
+            import json as _json
+            metadata = _json.loads(metadata)
+        if not isinstance(metadata, dict):
+            return None
+    except Exception:
+        return None
+    value = metadata.get('policy_model')
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value[:64] or None
+
+
 def _load_facts(fact_ids: list[int], user_id: str | None) -> dict[int, dict[str, Any]]:
-    """Load kind, tier and content for the candidate ids."""
+    """Load kind, tier, content and metadata for the candidate ids."""
     if not fact_ids:
         return {}
     out: dict[int, dict[str, Any]] = {}
@@ -306,17 +340,25 @@ def _load_facts(fact_ids: list[int], user_id: str | None) -> dict[int, dict[str,
     def _read(bus, tier: str) -> None:
         try:
             rows = bus.conn.execute(
-                f"SELECT id, kind, content FROM memory_canonical "
+                f"SELECT id, kind, content, metadata FROM memory_canonical "
                 f"WHERE id IN ({marks}) AND tombstoned = 0",
                 fact_ids,
             ).fetchall()
         except Exception:
             return
-        for fid, kind, content in rows:
+        for fid, kind, content, metadata in rows:
             fid = int(fid)
             if fid in out:
                 continue
-            out[fid] = {'kind': str(kind), 'tier': tier, 'content': content or ''}
+            out[fid] = {
+                'kind': str(kind),
+                'tier': tier,
+                'content': content or '',
+                # v1.17.117: carry the caller's declared policy model through,
+                # so a recipe recorded on one model is not silently applied to
+                # another. None when the writer never declared one.
+                'policy_model': _policy_model_of(metadata),
+            }
 
     def _ensure_acl() -> None:
         # The public bus refuses to open without a bound ACL context, and
