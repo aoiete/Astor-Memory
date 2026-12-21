@@ -404,6 +404,20 @@ fired for this query:
 models and knowledge pages injected by the same pass are *not* included in it, so
 `triggered: true` with `injected_count: 0` is a normal outcome.
 
+**`score_kind`** — every result carries it, and it says how that row's
+`similarity` was computed:
+
+| value | meaning |
+|---|---|
+| `hybrid` | BM25 + vector + keyword boost (the default scored path) |
+| `cosine` | pure vector, when the request passed `hybrid: false` |
+| `grep_verify` | literal grep verification pass |
+| `session_neighbor` | pulled in as a session-graph neighbour |
+| `injected` | auto-injection channel (meta-recall, meta-recall-lessons, trigger-aware, mental-model-auto, knowledge-page-auto). The similarity is word overlap from `_injection_similarity`, scaled into the cosine range — it is neither cosine nor hybrid |
+
+An `injected` row is not a scored hit. When the same `fact_id` arrives from
+both a scored channel and an injection channel, the scored row wins the dedup.
+
 Cached / controller variants of the response also carry `cached`,
 `cache_age_s`, `recall_controller` and `routing_decision`.
 

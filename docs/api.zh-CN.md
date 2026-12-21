@@ -396,6 +396,19 @@ body 字段：
 models 和 knowledge pages *不*计入其中，所以 `triggered: true` 且
 `injected_count: 0` 是正常结果。
 
+**`score_kind`** —— 每条结果都带这个字段，说明该行的 `similarity` 是怎么算出来的：
+
+| 取值 | 含义 |
+|---|---|
+| `hybrid` | BM25 + 向量 + 关键词加权（默认打分路径） |
+| `cosine` | 纯向量，请求传了 `hybrid: false` 时 |
+| `grep_verify` | 字面量 grep 校验通道 |
+| `session_neighbor` | 作为会话图邻居被带入 |
+| `injected` | 自动注入通道（meta-recall、meta-recall-lessons、trigger-aware、mental-model-auto、knowledge-page-auto）。相似度来自 `_injection_similarity` 的词重叠，缩放到 cosine 区间——既不是 cosine 也不是 hybrid |
+
+`injected` 行不是打分命中。同一 `fact_id` 同时来自打分通道和注入通道时，dedup
+保留打分那一行。
+
 缓存 / controller 变体的响应还会带 `cached`、`cache_age_s`、`recall_controller`
 和 `routing_decision`。
 
