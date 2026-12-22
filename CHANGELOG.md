@@ -1,3 +1,34 @@
+## 1.17.118
+
+### Changed
+- **`meta-recall-lessons` selects by vector similarity, not by importance.**
+  The channel ran `content LIKE %word%` then
+  `ORDER BY importance DESC, created_at DESC LIMIT 2`, so it injected the
+  highest-importance lesson that merely contained a query word. Measured on
+  20 real situational queries: it fired on 60% of them and every injected row
+  scored 0.10-0.25 word-overlap while the scored path found the right lesson
+  at 0.94-0.97 — four unrelated "lessons" pushed into the caller's context
+  per read.
+
+  It now embeds the query once, searches the nest index per tier (the same
+  way the write path builds `related_lessons`), and keeps only lessons that
+  also share a word with the query. `similarity` is real cosine, so
+  `score_kind` is `cosine` rather than `injected`; `hit_source` still says
+  which channel produced the row.
+
+  The lexical gate is load-bearing, not leftover. Pure cosine alone fires on
+  everything: multilingual-e5-large puts every pair in a narrow 0.86-0.91
+  band, so "跑完了吗" scored 0.88 against a lesson about weekly scans. With
+  the gate the four conversational control queries stay silent.
+
+  Measured after the change, same 20 queries: fires 14/20 (70%), similarity
+  0.859 / 0.892 / 0.910 (min / median / max), control group 0/4.
+
+  Remaining gap: pure vector does not reward exact-term matches, so a query
+  naming `place_order` can rank a different lesson above the one about
+  `place_order`. Closing that needs BM25, which would mean a second retrieval
+  pipeline parallel to the scored path.
+
 ## 1.17.117
 
 ### Added

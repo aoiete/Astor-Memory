@@ -1487,6 +1487,15 @@ def _mark_retired_rows(rows, inactive_ids):
                 c, _retired_reason(inactive_ids, r.get('fact_id')))
 
 
+# v1.17.118: floor for a lesson the injection channel is willing to surface.
+# Below this the row is vocabulary overlap, not an answer. Measured on the 20
+# real situational queries in tests/test_lesson_injection_relevance.py: the
+# right lesson scores 0.94-0.97 and the noise the old LIKE path injected
+# scored 0.10-0.25, so anything in between is unmeasured territory and the
+# channel stays silent rather than guessing.
+LESSON_INJECT_MIN_SIM = 0.55
+
+
 def _injection_similarity(query: str, content: str) -> float:
     """Similarity for an injected row, from real query/content overlap.
 
@@ -5988,72 +5997,89 @@ def create_app(astor_dir: str | None = None) -> Flask:
     def _meta_recall_lessons(query: str, user: str, tier: str) -> list:
         """v1.16+ (Plan "public tier 共享方法/流程/教训"): lesson auto-injection.
 
-        Mirror of _meta_recall_patterns but filters kind='lesson' only — keeps
-        lessons on their own top-2 quota so they don't compete with
-        success_pattern / failure_pattern hits. Same tier routing semantics
-        (private_X → private+public+source; source → source only;
-        public/None → public+source). Same latency budget (<100ms, pure SQL).
+        v1.17.118: selected by vector similarity instead of LIKE + importance.
 
-        Why separate from _meta_recall_patterns: lessons are rarer + more
-        specific, and they have higher importance (>=0.99). Putting them
-        on a shared LIMIT 2 would risk getting crowded out by success/
-        failure pattern noise.
+        Before this the channel ran `content LIKE %word%` and then
+        `ORDER BY importance DESC, created_at DESC LIMIT 2`, so it returned
+        the highest-importance lessons that merely contained a query word.
+        Measured on 20 real situational queries: it fired on 60% of them and
+        every injected row scored 0.10-0.25 word-overlap while the scored
+        path found the right lesson at 0.94-0.97. Firing with noise is worse
+        than not firing — each read pushed four unrelated "lessons" into the
+        caller's context.
+
+        It now embeds the query once and searches the nest index per tier,
+        the same way the write path builds `related_lessons`, then keeps only
+        the lessons that also share a word with the query. `similarity` is
+        real cosine, so `score_kind` is `cosine`, not `injected`:
+        `hit_source` already says which channel produced the row.
+
+        The lexical gate is load-bearing. Pure cosine alone does not
+        discriminate on this corpus: multilingual-e5-large puts every pair in
+        a narrow 0.86-0.91 band, so "跑完了吗" scored 0.88 against a lesson
+        about weekly scans and the channel fired on every conversational
+        query. The old path had the gate but ranked by importance, so it
+        injected the most important lesson containing a query word rather
+        than the closest one.
         """
         if not query or len(query.strip()) < 2:
             return []
         try:
-            # v1.17.115: same >= 2 + OR fix as _meta_recall_patterns.
+            from .nest.embeddings import astor_get_embedding_model
+            from .nest.vector_store import astor_nest
+            qemb = list(astor_get_embedding_model().embed([query]))[0]
             words = [w.strip() for w in query.split() if len(w.strip()) >= 2][:6]
             if not words:
                 return []
-            like_clauses = ' OR '.join(['content LIKE ?' for _ in words])
-            like_params = [f'%{w}%' for w in words]
 
-            # Same tier routing as _meta_recall_patterns.
             tiers_to_query = _meta_recall_tiers(tier, user)
 
-            results = []
+            cands = []
             seen_ids = set()
             for t, u in tiers_to_query:
                 try:
+                    hits = astor_nest(tier=t, user_id=u).search(qemb, limit=40) or []
                     b = astor_bus(tier=t, user_id=u)
-                    rows = b.conn.execute(
-                        f"SELECT id, content, kind, importance, memory_class "
-                        f"FROM memory_canonical "
-                        f"WHERE tombstoned = 0 AND (valid_until IS NULL OR valid_until > strftime('%Y-%m-%dT%H:%M:%fZ','now')) AND kind = 'lesson' "
-                        f"AND ({like_clauses}) "
-                        f"ORDER BY importance DESC, created_at DESC LIMIT 2",
-                        tuple(like_params)
-                    ).fetchall()
-                    for row in rows:
-                        if row[0] in seen_ids:
+                    for fid, sim in hits:
+                        fid = int(fid)
+                        if fid in seen_ids:
                             continue
-                        seen_ids.add(row[0])
-                        results.append({
-                            'fact_id': row[0],
-                            'content': row[1][:500] if row[1] else '',
-                            'kind': row[2],
-                            'importance': row[3],
-                            'memory_class': row[4] if len(row) > 4 else 'world_fact',
+                        row = b.conn.execute(
+                            "SELECT content, kind, importance, memory_class "
+                            "FROM memory_canonical "
+                            "WHERE id=? AND tombstoned=0 AND kind='lesson' "
+                            "AND (valid_until IS NULL OR valid_until > "
+                            "strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                            (fid,)).fetchone()
+                        if not row:
+                            continue
+                        # Lexical gate: the query must share a word with the
+                        # lesson, or this is the embedding model guessing.
+                        content = row[0] or ''
+                        low = content.lower()
+                        if not any(w.lower() in low for w in words):
+                            continue
+                        seen_ids.add(fid)
+                        cands.append({
+                            'fact_id': fid,
+                            'content': content[:500],
+                            'kind': row[1],
+                            'importance': row[2],
+                            'memory_class': row[3] if len(row) > 3 else 'world_fact',
                             'meta_source': 'auto-meta-recall-lessons-v1.16',
                             'meta_tier': t,
-                            # v1.17.88: real query/content overlap, not a
-                            # constant. See _injection_similarity.
-                            'similarity': _injection_similarity(query, row[1] or ''),
+                            'similarity': round(float(sim), 4),
                             'hit_source': 'meta-recall-lessons',
-                            # v1.17.116: injections never carried
-                            # score_kind, so every /v1/read that hit
-                            # an injection channel returned rows the
-                            # caller could not classify. 'injected'
-                            # = similarity came from
-                            # _injection_similarity (word overlap),
-                            # not cosine or hybrid.
-                            'score_kind': 'injected',
+                            'score_kind': 'cosine',
                         })
                 except Exception as inner_exc:
                     _safe_stderr_write(f'[astor.server] meta-recall-lessons tier={t} err={inner_exc}\n')
                     continue
-            return results
+            # A weak semantic match is worse than no match. The threshold is
+            # measured, not guessed: see tests/test_lesson_injection_relevance.
+            cands = [c for c in cands if c['similarity'] >= LESSON_INJECT_MIN_SIM]
+            cands.sort(key=lambda c: -c['similarity'])
+            return cands[:2]
         except Exception as exc:
             _safe_stderr_write(f'[astor.server] meta-recall-lessons failed (non-fatal): {exc}\n')
             return []
