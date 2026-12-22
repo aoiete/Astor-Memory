@@ -221,6 +221,7 @@ body 字段：
 | `platform`, `chat_id` | 否 | `''` | 渠道来源 |
 | `entities` | 否 | — | 预先抽取好的实体 |
 | `metadata` | 否 | — | 自由格式 JSON |
+| `policy_model` | 否 | — | 这条事实是哪个模型产出的（v1.17.117）。存进 canonical metadata，由 `/v1/precedent` 返回。缺省或空串则什么都不存 |
 | `event_time` / `event_ts` | 否 | — | 双时态事件时间戳 |
 | `outcome` | 否 | — | 经验结果（`success`/`partial`/`failure`/`neutral`） |
 | `success_signal` | 否 | — | 标记一条成功经验 |
@@ -404,7 +405,12 @@ models 和 knowledge pages *不*计入其中，所以 `triggered: true` 且
 | `cosine` | 纯向量，请求传了 `hybrid: false` 时 |
 | `grep_verify` | 字面量 grep 校验通道 |
 | `session_neighbor` | 作为会话图邻居被带入 |
-| `injected` | 自动注入通道（meta-recall、meta-recall-lessons、trigger-aware、mental-model-auto、knowledge-page-auto）。相似度来自 `_injection_similarity` 的词重叠，缩放到 cosine 区间——既不是 cosine 也不是 hybrid |
+| `injected` | 按词重叠打分的自动注入通道（meta-recall、trigger-aware、mental-model-auto、knowledge-page-auto）。相似度来自 `_injection_similarity` 的词重叠，缩放到 cosine 区间——既不是 cosine 也不是 hybrid |
+
+`meta-recall-lessons` 也是注入通道，但**不报** `injected`：从 v1.17.119 起它
+同时检索 nest 索引和 lex 索引，用 `hybrid_merge` 融合，所以它的行报 `hybrid`，
+请求传 `hybrid: false` 时报 `cosine`。它仍保留词面闸门——查询必须跟该教训共享
+一个词——这正是它不会在闲聊查询上触发的原因。
 
 `injected` 行不是打分命中。同一 `fact_id` 同时来自打分通道和注入通道时，dedup
 保留打分那一行。
@@ -1607,7 +1613,7 @@ success_pattern + failure_pattern + lesson 命中 → agent 阅读以前什么�
   "found": true,
   "count": 1,
   "results": [
-    {"fact_id": 91, "kind": "success_pattern", "similarity": 0.886, "tier": "public", "content": "..."}
+    {"fact_id": 91, "kind": "success_pattern", "similarity": 0.886, "tier": "public", "content": "...", "policy_model": null}
   ],
   "query": "...",
   "kinds": ["failure_pattern", "success_pattern", "lesson", "postmortem", "procedure", "experience"],
@@ -1618,9 +1624,14 @@ success_pattern + failure_pattern + lesson 命中 → agent 阅读以前什么�
 `found: false` 是一个真实的答案——目前对这个失败一无所知。提前返回的分支
 （query 为空、没有命中的 kind、没有候选）不会带 `kinds` 和 `peer`；embedding
 失败的分支会多一个 `"error": "embedding_failed"`。本地命中的行有 `fact_id`、
-`kind`、`similarity`（保留 4 位小数）、`tier`、`content`。来自 peer 网络的行则是
-`fact_id`、`kind`、`peer_relevance`、`tier: "peer_public"`、`content`、
-`source: "peer:<id>"`，以及本地重新打分的 `similarity`。
+`kind`、`similarity`（保留 4 位小数）、`tier`、`content`、`policy_model`。来自
+peer 网络的行则是 `fact_id`、`kind`、`peer_relevance`、`tier: "peer_public"`、
+`content`、`source: "peer:<id>"`，以及本地重新打分的 `similarity` 和
+`policy_model`。
+
+**`policy_model`**（v1.17.117）是写入方通过 `/v1/write` 声明的值；写入方从未
+声明时为 `null`——该字段绝不编造出处。在一个模型上记下的做法不会免费迁移到
+另一个模型，所以跨模型复用前人经验时应该先看这个字段。
 
 **错误**：`500 precedent_failed`。
 

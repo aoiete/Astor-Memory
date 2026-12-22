@@ -227,6 +227,7 @@ Write a fact through `bus` (canonical store) + `forge` (extraction) +
 | `platform`, `chat_id` | no | `''` | Channel provenance |
 | `entities` | no | — | Pre-extracted entities |
 | `metadata` | no | — | Free-form JSON |
+| `policy_model` | no | — | Which model produced this fact (v1.17.117). Stored in the canonical metadata; surfaced by `/v1/precedent`. Absent or blank stores nothing |
 | `event_time` / `event_ts` | no | — | Bitemporal event timestamp |
 | `outcome` | no | — | Experience outcome (`success`/`partial`/`failure`/`neutral`) |
 | `success_signal` | no | — | Marks a success experience |
@@ -413,7 +414,14 @@ models and knowledge pages injected by the same pass are *not* included in it, s
 | `cosine` | pure vector, when the request passed `hybrid: false` |
 | `grep_verify` | literal grep verification pass |
 | `session_neighbor` | pulled in as a session-graph neighbour |
-| `injected` | auto-injection channel (meta-recall, meta-recall-lessons, trigger-aware, mental-model-auto, knowledge-page-auto). The similarity is word overlap from `_injection_similarity`, scaled into the cosine range — it is neither cosine nor hybrid |
+| `injected` | auto-injection channel that scores by word overlap (meta-recall, trigger-aware, mental-model-auto, knowledge-page-auto). The similarity is word overlap from `_injection_similarity`, scaled into the cosine range — it is neither cosine nor hybrid |
+
+`meta-recall-lessons` is also an injection channel but does **not** report
+`injected`: since v1.17.119 it searches the nest index and the lex index and
+fuses them with `hybrid_merge`, so its rows report `hybrid`, or `cosine` when
+the request passed `hybrid: false`. It still keeps a lexical gate — the query
+must share a word with the lesson — which is what stops it firing on
+conversational queries.
 
 An `injected` row is not a scored hit. When the same `fact_id` arrives from
 both a scored channel and an injection channel, the scored row wins the dedup.
@@ -1641,7 +1649,7 @@ Look up prior art for an operation that just failed.
   "found": true,
   "count": 1,
   "results": [
-    {"fact_id": 91, "kind": "success_pattern", "similarity": 0.886, "tier": "public", "content": "..."}
+    {"fact_id": 91, "kind": "success_pattern", "similarity": 0.886, "tier": "public", "content": "...", "policy_model": null}
   ],
   "query": "...",
   "kinds": ["failure_pattern", "success_pattern", "lesson", "postmortem", "procedure", "experience"],
@@ -1653,9 +1661,14 @@ Look up prior art for an operation that just failed.
 Early-return paths (empty query, no wanted kinds, no scored candidates) omit
 `kinds` and `peer`; the embedding-failure path adds `"error": "embedding_failed"`.
 A local hit row has `fact_id`, `kind`, `similarity` (rounded to 4 dp), `tier`,
-`content`. A row that came from the peer network instead has `fact_id`, `kind`,
-`peer_relevance`, `tier: "peer_public"`, `content`, `source: "peer:<id>"` and a
-locally re-scored `similarity`.
+`content`, `policy_model`. A row that came from the peer network instead has
+`fact_id`, `kind`, `peer_relevance`, `tier: "peer_public"`, `content`,
+`source: "peer:<id>"`, a locally re-scored `similarity` and `policy_model`.
+
+**`policy_model`** (v1.17.117) is whatever the writer declared via
+`/v1/write`, or `null` when it never declared one — the field never invents
+provenance. A recipe recorded on one model does not transfer to another for
+free, so a caller reusing prior art across models should check it.
 
 **Errors**: `500 precedent_failed`.
 

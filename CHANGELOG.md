@@ -1,3 +1,22 @@
+## 1.17.120
+
+### Fixed
+- **An injected lesson no longer displaces the scored row for the same fact.**
+  The read dedup ranked rows by `score_kind` alone, and since 1.17.119 the
+  lessons channel scores by hybrid — so an injected row and a scored row both
+  said `hybrid`, tied, and the prepended injection won. A fact the scored path
+  had found came back labelled `meta-recall-lessons` and the scored hit
+  disappeared. `test_routing_carries_index.py::test_a_shareable_fact_is_scored_after_the_write`
+  caught it. The dedup now ranks on `hit_source` as well: any auto-injection
+  channel sorts below a scored row, whatever `score_kind` it reports.
+
+### Changed
+- **The lessons channel reuses the scored path's query embedding.** It was
+  calling `embed([query])` a second time per read, which doubled the
+  embedding cost of every `/v1/read`. The two computations were identical, so
+  the caller now passes `query_emb` through. A caller whose embedding failed
+  passes `None` and the channel stays silent rather than paying for a retry.
+
 ## 1.17.119
 
 ### Changed

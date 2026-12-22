@@ -1495,6 +1495,13 @@ def _mark_retired_rows(rows, inactive_ids):
 # channel stays silent rather than guessing.
 LESSON_INJECT_MIN_SIM = 0.55
 
+# Every auto-injection channel. Used by the read dedup to keep an injected row
+# from displacing the scored row that found the same fact.
+_INJECT_SOURCES = frozenset({
+    'meta-recall', 'meta-recall-lessons', 'trigger-aware',
+    'trigger-aware-boost', 'mental-model-auto', 'knowledge-page-auto',
+})
+
 
 def _injection_similarity(query: str, content: str) -> float:
     """Similarity for an injected row, from real query/content overlap.
@@ -5995,7 +6002,8 @@ def create_app(astor_dir: str | None = None) -> Flask:
             return []
 
     def _meta_recall_lessons(query: str, user: str, tier: str,
-                             use_hybrid: bool = True) -> list:
+                             use_hybrid: bool = True,
+                             query_emb=None) -> list:
         """v1.16+ (Plan "public tier 共享方法/流程/教训"): lesson auto-injection.
 
         v1.17.118: selected by vector similarity instead of LIKE + importance.
@@ -6024,11 +6032,16 @@ def create_app(astor_dir: str | None = None) -> Flask:
         """
         if not query or len(query.strip()) < 2:
             return []
+        if query_emb is None:
+            # The scored path already embeds the query; embedding it again
+            # here doubled the cost of every read. A caller that did not pass
+            # one is a caller whose embedding failed, and this channel stays
+            # silent rather than paying for a second attempt.
+            return []
         try:
-            from .nest.embeddings import astor_get_embedding_model
             from .nest.vector_store import astor_nest
             from .nest.lex_index import astor_lex, hybrid_merge
-            qemb = list(astor_get_embedding_model().embed([query]))[0]
+            qemb = list(query_emb)
             words = [w.strip() for w in query.split() if len(w.strip()) >= 2][:6]
             if not words:
                 return []
@@ -8635,7 +8648,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
             # Lessons carry higher importance (>=0.99) and rarer phrasing, so they
             # need their own top-2 channel to avoid being crowded out by pattern noise.
             try:
-                _lessons = _meta_recall_lessons(query, body.get('user') or body.get('user_id'), tier, use_hybrid)
+                _lessons = _meta_recall_lessons(query, body.get('user') or body.get('user_id'), tier, use_hybrid, query_emb)
                 if _lessons:
                     enriched = _lessons + enriched
                     _meta_recall_stats['triggered'] += 1
@@ -8751,11 +8764,17 @@ def create_app(astor_dir: str | None = None) -> Flask:
                 # v1.17.116: injections now carry score_kind='injected', so
                 # "has a score_kind" no longer means "was really scored".
                 # Rank instead: scored > injected > no score_kind at all.
+                #
+                # v1.17.119: the lessons channel scores by hybrid now, so
+                # score_kind alone can no longer tell an injection from a
+                # scored hit -- both say 'hybrid'. Rank on the channel too,
+                # otherwise the prepended lesson wins the dedup and hides the
+                # scored row that found the same fact.
                 def _rk(_row):
-                    _sk = _row.get('score_kind')
-                    if not _sk:
-                        return 0
-                    return 1 if _sk == 'injected' else 2
+                    if (_row.get('hit_source') in _INJECT_SOURCES
+                            or _row.get('score_kind') == 'injected'):
+                        return 1
+                    return 2 if _row.get('score_kind') else 0
                 if _prev is None or _rk(_r) > _rk(_prev):
                     _dedup[_fid] = _r
             enriched = list(_dedup.values())
