@@ -5994,7 +5994,8 @@ def create_app(astor_dir: str | None = None) -> Flask:
             _safe_stderr_write(f'[astor.server] meta-recall failed (non-fatal): {exc}\n')
             return []
 
-    def _meta_recall_lessons(query: str, user: str, tier: str) -> list:
+    def _meta_recall_lessons(query: str, user: str, tier: str,
+                             use_hybrid: bool = True) -> list:
         """v1.16+ (Plan "public tier 共享方法/流程/教训"): lesson auto-injection.
 
         v1.17.118: selected by vector similarity instead of LIKE + importance.
@@ -6008,25 +6009,25 @@ def create_app(astor_dir: str | None = None) -> Flask:
         than not firing — each read pushed four unrelated "lessons" into the
         caller's context.
 
-        It now embeds the query once and searches the nest index per tier,
-        the same way the write path builds `related_lessons`, then keeps only
-        the lessons that also share a word with the query. `similarity` is
-        real cosine, so `score_kind` is `cosine`, not `injected`:
-        `hit_source` already says which channel produced the row.
+        It now embeds the query once, searches the nest index and the lex index
+        per tier, and merges them with `hybrid_merge` — the same fusion the
+        scored read path uses, so a query naming `place_order` is no longer
+        outranked by a lesson that merely embeds near it. `similarity` is the
+        merged score and `score_kind` is `hybrid`, matching the scored path;
+        `hit_source` says which channel produced the row.
 
-        The lexical gate is load-bearing. Pure cosine alone does not
-        discriminate on this corpus: multilingual-e5-large puts every pair in
-        a narrow 0.86-0.91 band, so "跑完了吗" scored 0.88 against a lesson
-        about weekly scans and the channel fired on every conversational
-        query. The old path had the gate but ranked by importance, so it
-        injected the most important lesson containing a query word rather
-        than the closest one.
+        The lexical gate is load-bearing, not leftover. Pure cosine alone fires
+        on everything: multilingual-e5-large puts every pair in a narrow
+        0.86-0.91 band, so "跑完了吗" scored 0.88 against a lesson about weekly
+        scans. Requiring the query to share a word with the lesson keeps those
+        conversational queries silent.
         """
         if not query or len(query.strip()) < 2:
             return []
         try:
             from .nest.embeddings import astor_get_embedding_model
             from .nest.vector_store import astor_nest
+            from .nest.lex_index import astor_lex, hybrid_merge
             qemb = list(astor_get_embedding_model().embed([query]))[0]
             words = [w.strip() for w in query.split() if len(w.strip()) >= 2][:6]
             if not words:
@@ -6038,9 +6039,16 @@ def create_app(astor_dir: str | None = None) -> Flask:
             seen_ids = set()
             for t, u in tiers_to_query:
                 try:
-                    hits = astor_nest(tier=t, user_id=u).search(qemb, limit=40) or []
+                    vec_hits = astor_nest(tier=t, user_id=u).search(qemb, limit=40) or []
+                    if use_hybrid:
+                        bm25_hits = astor_lex(tier=t, user_id=u).bm25_search(query, limit=40) or []
+                        merged = hybrid_merge(bm25_hits, vec_hits, limit=40) or []
+                    else:
+                        # A caller asking for hybrid=false means pure vector;
+                        # scoring these rows with BM25 would mislabel them.
+                        merged = [(int(f), float(s)) for f, s in vec_hits]
                     b = astor_bus(tier=t, user_id=u)
-                    for fid, sim in hits:
+                    for fid, score in merged:
                         fid = int(fid)
                         if fid in seen_ids:
                             continue
@@ -6068,15 +6076,16 @@ def create_app(astor_dir: str | None = None) -> Flask:
                             'memory_class': row[3] if len(row) > 3 else 'world_fact',
                             'meta_source': 'auto-meta-recall-lessons-v1.16',
                             'meta_tier': t,
-                            'similarity': round(float(sim), 4),
+                            'similarity': round(float(score), 4),
                             'hit_source': 'meta-recall-lessons',
-                            'score_kind': 'cosine',
+                            'score_kind': 'hybrid' if use_hybrid else 'cosine',
                         })
                 except Exception as inner_exc:
                     _safe_stderr_write(f'[astor.server] meta-recall-lessons tier={t} err={inner_exc}\n')
                     continue
-            # A weak semantic match is worse than no match. The threshold is
-            # measured, not guessed: see tests/test_lesson_injection_relevance.
+            # A weak match is worse than no match. The threshold is measured
+            # on merged scores, not guessed: see
+            # tests/test_lesson_injection_relevance.
             cands = [c for c in cands if c['similarity'] >= LESSON_INJECT_MIN_SIM]
             cands.sort(key=lambda c: -c['similarity'])
             return cands[:2]
@@ -8626,7 +8635,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
             # Lessons carry higher importance (>=0.99) and rarer phrasing, so they
             # need their own top-2 channel to avoid being crowded out by pattern noise.
             try:
-                _lessons = _meta_recall_lessons(query, body.get('user') or body.get('user_id'), tier)
+                _lessons = _meta_recall_lessons(query, body.get('user') or body.get('user_id'), tier, use_hybrid)
                 if _lessons:
                     enriched = _lessons + enriched
                     _meta_recall_stats['triggered'] += 1

@@ -1,3 +1,21 @@
+## 1.17.119
+
+### Changed
+- **`meta-recall-lessons` fuses BM25 with the vector search.** 1.17.118
+  ranked by pure cosine, which does not reward exact-term matches. The
+  channel now runs `astor_lex(...).bm25_search` alongside the nest search and
+  merges them with `hybrid_merge` — the same fusion the scored read path
+  uses — so `similarity` is the merged score and `score_kind` is `hybrid`.
+  The lexical gate stays: it is what keeps conversational queries silent, and
+  BM25 alone does not replace it.
+
+  A request with `hybrid: false` still gets pure vector for this channel, and
+  those rows report `cosine`. Scoring them with BM25 would mislabel how the
+  number was computed.
+
+  Measured after the change, same 20 real queries: fires 13/20 (65%),
+  similarity 0.628 / 0.891 / 0.947 (min / median / max), control group 0/4.
+
 ## 1.17.118
 
 ### Changed
