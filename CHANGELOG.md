@@ -19,6 +19,10 @@
 
 ## 1.17.119
 
+> **Superseded by 1.17.120.** This version shipped a dedup bug: an injected
+> lesson could displace the scored row for the same fact. Never tagged or
+> released. Use 1.17.120 or later.
+
 ### Changed
 - **`meta-recall-lessons` fuses BM25 with the vector search.** 1.17.118
   ranked by pure cosine, which does not reward exact-term matches. The
