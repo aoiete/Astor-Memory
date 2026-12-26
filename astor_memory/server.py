@@ -3838,7 +3838,7 @@ def create_app(astor_dir: str | None = None) -> Flask:
         ship_c_warn = (
             proxy_hijack_check["warn"]
             or not db_corruption_check["integrity_ok"]
-            or db_corruption_check["foreign_key_violations"] > 0
+            or db_corruption_check.get("foreign_key_violations_defect", 0) > 0
             or tier_sweep.get("live_defect_total", 0) > 0
             or embedding_version_check.get("warn", False)
         )
