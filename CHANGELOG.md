@@ -1,3 +1,30 @@
+## 1.17.126
+
+### Fixed
+- **A peer search resolved the embedding model name twice, and each
+  resolution can cost 88ms.** `astor_get_model_name_for_ram()` has no
+  cache: unless `ASTOR_EMBEDDING_MODEL` is set it calls
+  `psutil.virtual_memory()` on every invocation. The peer search path paid
+  that call twice per request -- once through
+  `astor_get_embedding_model()`, and again inside `nest.search()`, which
+  resolves the name itself when `model_name` is None. On a node whose
+  memory subsystem is busy (`psutil.virtual_memory()` measured at 88ms
+  there) that was 71ms + 76ms of a 250ms peer search; the same search from
+  a node where the call is cheap cost 1.5ms + 7.8ms.
+
+  The path now resolves the name once and hands it to both callers.
+  Behaviour is unchanged -- the same name is used, it is just resolved
+  once.
+
+  Deployments that already set `ASTOR_EMBEDDING_MODEL` never paid this;
+  deployments that do not were paying it on every peer search.
+
+### Added (tests)
+- `tests/test_peer_model_name_once.py` (3 tests): an explicit
+  `model_name` makes `nest.search` resolve nothing, omitting it still
+  costs one resolution (the cost the fix removes), and the peer path is
+  pinned to passing the name.
+
 ## 1.17.125
 
 ### Added

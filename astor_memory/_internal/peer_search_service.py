@@ -163,13 +163,25 @@ def answer_search_request(d: dict) -> tuple[int, dict]:
     try:
         nest = astor_nest(tier=tier, user_id=None)
         bus = astor_bus(tier=tier, user_id=None)
-        from ..nest.embeddings import astor_get_embedding_model
-        model = astor_get_embedding_model()
+        from ..nest.embeddings import (
+            astor_get_embedding_model,
+            astor_get_model_name_for_ram,
+        )
+        # v1.17.126: resolve the model name ONCE and hand it to both
+        # callers. astor_get_model_name_for_ram() has no cache and calls
+        # psutil.virtual_memory() every time unless ASTOR_EMBEDDING_MODEL
+        # is set -- 88ms on a host whose memory subsystem is busy. This
+        # path paid it twice per request (once here, once inside
+        # nest.search, which resolves the name again when model_name is
+        # None), which is most of a peer search's latency there.
+        model_name = astor_get_model_name_for_ram()
+        model = astor_get_embedding_model(model_name)
         query_emb = list(model.embed([req.query]))[0]
 
         from ..nest.lex_index import astor_lex as _pp_lex, hybrid_merge as _pp_merge
         lex = _pp_lex(tier=tier, user_id=None)
-        vector_hits = nest.search(query_emb, limit=limit * 2)
+        vector_hits = nest.search(query_emb, limit=limit * 2,
+                                  model_name=model_name)
         bm25_hits = lex.bm25_search(req.query, limit=limit * 2)
         merged = _pp_merge(
             bm25_hits, vector_hits,
