@@ -63,11 +63,15 @@ echo ASTOR_LLM_MODEL: !ASTOR_LLM_MODEL!
 rem 2026-08-27: enable LLM rerank by default. Toggle ASTOR_RERANK in .env to disable.
 if "%ASTOR_RERANK%"=="" set "ASTOR_RERANK=1"
 echo ASTOR_RERANK: !ASTOR_RERANK!
-rem v1.14.6 (2026-09-08): bm25_weight=0.6 winner (100 query sweep: mrr=0.910 hit=1.000).
-rem Pre-reembed winner was 0.4 — embedding model switch changed winner.
-rem S6 verified: 100 query sweep, high_bm25_bm25.6 wins mrr=0.910 hit=1.000.
-if "%ASTOR_BM25_WEIGHT%"=="" set "ASTOR_BM25_WEIGHT=0.6"
-echo ASTOR_BM25_WEIGHT: !ASTOR_BM25_WEIGHT!
+rem v1.17.122: the bm25_weight=0.6 override that lived here is gone. It was a
+rem v1.14.6 (2026-09-08) measurement on a 100-query sweep, and v1.17.73
+rem re-measured on the 5723-fact corpus and made 0.5/0.5 the default. This
+rem line was never updated, and because it set ONLY bm25 it would have put
+rem the server on 0.6:0.5 -- a pair nothing ever measured. The split is a
+rem ratio and both weights have to move together (see
+rem tests/test_rank_weight_default.py). Leaving the default alone keeps one
+rem source of truth: astor_memory/server.py::_resolve_rank_weights.
+rem To pin a pair instead, set BOTH ASTOR_BM25_WEIGHT and ASTOR_VEC_WEIGHT.
 rem v1.14.6 (S2 ship): dual-model merge OFF — e5-large 100% coverage, bge-base deleted.
 if "%ASTOR_DUAL_MODEL%"=="" set "ASTOR_DUAL_MODEL=0"
 echo ASTOR_DUAL_MODEL: !ASTOR_DUAL_MODEL!

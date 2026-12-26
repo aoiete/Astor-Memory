@@ -295,6 +295,13 @@ def run_variant(variant: str, eval_set: list[dict],
     # Variant -> kwargs to merge into /v1/read body
     variants = {
         "baseline":   {"hybrid": True,  "rerank": "on"},                                  # production config (current ship)
+        # Pinned baselines. `baseline` above passes NO weights, so it measures
+        # whatever ASTOR_BM25_WEIGHT / ASTOR_VEC_WEIGHT the running server
+        # happens to hold -- a number that is not reproducible across
+        # restarts and is not comparable run to run. These two pin both
+        # weights so a baseline is a baseline.
+        "pinned_5_5": {"hybrid": True,  "rerank": "on", "bm25_weight": 0.5, "vec_weight": 0.5},  # v1.17.73 measured peak
+        "pinned_6_4": {"hybrid": True,  "rerank": "on", "bm25_weight": 0.6, "vec_weight": 0.4},  # v1.14.5 legacy pair
         "baseline_bm25_6": {"hybrid": True, "rerank": "on", "bm25_weight": 0.6},         # S16: high-bm25 control
         "baseline_bm25_4": {"hybrid": True, "rerank": "on", "bm25_weight": 0.4},         # S16: low-bm25 control
         "vector_only": {"hybrid": False, "rerank": "off"},                              # rerank + hybrid both off
@@ -586,7 +593,7 @@ def print_summary(run: dict) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--variant", default="baseline",
-                    choices=["baseline", "baseline_bm25_6", "baseline_bm25_4", "vector_only", "rerank_off", "mmr_lambda_05", "mmr_lambda_07", "mmr_lambda_09", "mmr_off", "hyde_on", "hyde_off", "bm25_only"])
+                    choices=["baseline", "pinned_5_5", "pinned_6_4", "baseline_bm25_6", "baseline_bm25_4", "vector_only", "rerank_off", "mmr_lambda_05", "mmr_lambda_07", "mmr_lambda_09", "mmr_off", "hyde_on", "hyde_off", "bm25_only"])
     ap.add_argument("--all", action="store_true", help="Run all variants")
     ap.add_argument("--set", default=str(EVAL_SET), help="Path to eval set jsonl")
     args = ap.parse_args()
