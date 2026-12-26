@@ -1,3 +1,80 @@
+## 1.17.123
+
+### Fixed
+- **`ship_c_warn` no longer keys on the raw foreign-key violation count.**
+  The per-DB term in `/v1/health/diagnose` read
+  `db_corruption_check["foreign_key_violations"]`, which is
+  `len(PRAGMA foreign_key_check)` — every violation line, including
+  tombstoned rows and TEXT sentinels. The three buckets were already
+  computed and reported correctly (`_live` / `_legacy` / `_sentinel` /
+  `_defect`); this line just never read the right one. A database whose only
+  violations are history or sentinels therefore kept `ship_c_warn` True
+  forever, which is precisely the failure v1.17.37 was written to remove —
+  a warn that never clears trains the operator to ignore it, and real
+  failures go unseen. It now reads `foreign_key_violations_defect`.
+
+  The two tests that pin this (`test_legacy_only_violations_do_not_raise_ship_c_warn`
+  and `test_sentinel_violations_are_counted_separately`) were failing on
+  `main` and had been for some time: the revert-proof script could not run
+  at all, because its baseline check fails before it reaches the reverts.
+  With the fix in place all three reverts break the suite as intended.
+
+## 1.17.122
+
+### Fixed
+- **`start_server.bat` no longer pins `ASTOR_BM25_WEIGHT=0.6`.** The line
+  came from a v1.14.6 measurement (2026-09-08, 100-query sweep) and was
+  never updated when v1.17.73 re-measured on the 5723-fact corpus and made
+  0.5/0.5 the default. Worse, it set **only** bm25 — `ASTOR_VEC_WEIGHT` was
+  left alone — so anyone launching through that script would have run
+  0.6:0.5, a pair nothing ever measured. The split is a ratio and both
+  weights have to move together; `tests/test_rank_weight_default.py` asserts
+  the default is even for exactly that reason. Removing the override leaves
+  one source of truth, `server.py::_resolve_rank_weights`.
+
+  This script is not the launcher on this host (`start_astor_clean.ps1` is,
+  and it sets no weights), so the running server was already on 0.5/0.5 and
+  nothing changed for it. The line was a dormant trap: the next restart
+  through the batch file would have silently moved production onto an
+  unmeasured pair and shifted every eval baseline with it.
+
+### Added
+- **Two pinned eval variants, `pinned_5_5` and `pinned_6_4`.** The existing
+  `baseline` variant is labelled "production config" but passes no weights, so
+  it measures whatever the running server's environment happens to hold — not
+  reproducible across restarts and not comparable run to run. Measured on the
+  110-query set: 0.5/0.5 and the unpinned baseline score identically
+  (hit 1.000 / mrr 0.920), which is what identified the override as dormant;
+  0.6/0.4 is worse (mrr 0.910, project 0.914 vs 0.948).
+
+## 1.17.121
+
+### Fixed
+- **A slash-separated word list is no longer read as an AWS secret key.**
+  The `aws_secret_key` rule is a pure shape match — `\b[A-Za-z0-9/+=]{40}\b`
+  — so any 40-char run of word characters plus `/+=` hit it. A study note
+  whose table header read `Overall/FactRecall/Multi-hop/Temporal/Governance/
+  Personalization/ICL&Rules/Safety` produced the run
+  `hop/Temporal/Governance/Personalization/` (exactly 40 chars between two
+  word boundaries) and the whole write was refused with HTTP 400
+  `pii_blocked`. The rule's comment claimed false positives were
+  "acceptable", but at `block` severity a false positive discards the
+  entire write. It now has a validator alongside the existing
+  `credit_card` Luhn gate: the run must contain a digit, an uppercase and
+  a lowercase character, and its Shannon entropy must reach 4.35
+  bits/char. Measured over 200k random 40-char base64 strings, that
+  threshold rejects 0.11% of real secrets while rejecting every word-list
+  false positive (they measure 3.96–4.34).
+
+### Known
+- **The `aws_secret_key` regex still misses about 9% of real secrets**, and
+  that predates this change. `\b` requires a word boundary on both ends of
+  a character class that contains the non-word characters `/`, `+` and
+  `=`, so a key that begins or ends with one of them never matches.
+  Widening the anchors would widen the net and bring the word-list false
+  positives back; `aws_access_key` (`AKIA…`) still covers the common case
+  where an access key id travels with the secret.
+
 ## 1.17.120
 
 ### Fixed

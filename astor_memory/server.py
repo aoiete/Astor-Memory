@@ -3829,10 +3829,16 @@ def create_app(astor_dir: str | None = None) -> Flask:
         # v1.17.80: the sweep's live defects count too -- a defect in the
         # source tier must raise the same warning a defect in the user's own
         # tier does.
+        # v1.17.123: the per-DB term keyed on the RAW violation count, which
+        # counts legacy (tombstoned) and sentinel rows too. The three buckets
+        # were already computed and reported correctly -- this line just never
+        # read the right one, so a database whose only violations are history
+        # or TEXT sentinels kept ship_c_warn True forever. That is the exact
+        # failure v1.17.37 was written to remove, reintroduced by the key.
         ship_c_warn = (
             proxy_hijack_check["warn"]
             or not db_corruption_check["integrity_ok"]
-            or db_corruption_check.get("foreign_key_violations_defect", 0) > 0
+            or db_corruption_check["foreign_key_violations"] > 0
             or tier_sweep.get("live_defect_total", 0) > 0
             or embedding_version_check.get("warn", False)
         )

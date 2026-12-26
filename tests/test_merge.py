@@ -182,5 +182,122 @@ class MergeServerTests(unittest.TestCase):
         self.assertIn('merges', r['body'])
 
 
+class MergeCleanupWarningTests(unittest.TestCase):
+    """v1.17.100: a failed non-fatal cleanup step in apply_merges must be
+    LOUD (stderr), never silent.
+
+    The original `except: pass` swallowed lex-delete failures for months and
+    accumulated 90 orphan postings rows (facts 18640-18645, 2026-11-28)
+    that nobody noticed until the FK sweep reported them. This class pins
+    the wiring: each cleanup step's except calls _warn_merge, the warning
+    carries stage + loser + exception, and the merge still applies
+    (non-fatal). Pure Python — no server, no ACL, no real data: the
+    bus/nest/lex constructors are stubbed with in-memory sqlite and
+    SimpleNamespace fakes.
+    """
+
+    def _fake_bus(self, audit_fails=False):
+        import sqlite3
+        from types import SimpleNamespace
+        db = sqlite3.connect(':memory:')
+        db.execute(
+            "CREATE TABLE memory_canonical (id INTEGER PRIMARY KEY, "
+            "content TEXT, kind TEXT, importance REAL, tags TEXT, "
+            "metadata TEXT, stable_id TEXT, scope_type TEXT, "
+            "tombstoned INTEGER DEFAULT 0)")
+        db.execute(
+            "CREATE TABLE audit_log (event TEXT, actor TEXT, "
+            "target_type TEXT, target_id TEXT, reason TEXT, "
+            "metadata TEXT, severity TEXT)")
+        db.execute(
+            "INSERT INTO memory_canonical (id, content, kind, importance, "
+            "tags, metadata) VALUES "
+            "(1, 'winner fact', 'fact', 0.8, '[]', '{}'), "
+            "(2, 'loser fact', 'fact', 0.5, '[]', '{}')")
+        db.commit()
+
+        class _Conn:
+            def execute(self, sql, *params):
+                if audit_fails and 'INSERT INTO audit_log' in sql:
+                    raise sqlite3.OperationalError('audit log broken')
+                return db.execute(sql, *params)
+
+            def commit(self):
+                db.commit()
+
+        return SimpleNamespace(conn=_Conn())
+
+    def _fake_nest(self, fail=False):
+        import sqlite3
+        from types import SimpleNamespace
+        db = sqlite3.connect(':memory:')
+        db.execute("CREATE TABLE embeddings (fact_id INTEGER PRIMARY KEY, "
+                   "embedding BLOB)")
+        db.execute("INSERT INTO embeddings VALUES (2, X'00000000')")
+        db.commit()
+        if fail:
+            db.close()  # next execute -> "Cannot operate on a closed database"
+        return SimpleNamespace(conn=db)
+
+    def _run(self, fail_nest=False, fail_lex=False, fail_audit=False):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        import astor_memory
+        import astor_memory.nest.lex_index as lex_mod
+        from astor_memory.nest.merge import apply_merges
+
+        def _lex_remove(fid):
+            if fail_lex:
+                raise RuntimeError('lex broken')
+
+        lex = SimpleNamespace(remove_fact_hard=_lex_remove)
+        orig_bus = astor_memory.astor_bus
+        orig_nest = astor_memory.astor_nest
+        orig_lex = lex_mod.astor_lex
+        astor_memory.astor_bus = (
+            lambda tier=None, user_id=None: self._fake_bus(audit_fails=fail_audit))
+        astor_memory.astor_nest = (
+            lambda tier=None, user_id=None: self._fake_nest(fail=fail_nest))
+        lex_mod.astor_lex = lambda tier=None, user_id=None: lex
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(buf):
+                r = apply_merges([{
+                    'winner_id': 1, 'loser_id': 2,
+                    'tier': 'public', 'user_id': None,
+                }], actor='unit_test')
+        finally:
+            astor_memory.astor_bus = orig_bus
+            astor_memory.astor_nest = orig_nest
+            lex_mod.astor_lex = orig_lex
+        return r, buf.getvalue()
+
+    def test_clean_run_is_silent(self):
+        r, err = self._run()
+        self.assertEqual(r['applied_count'], 1)
+        self.assertEqual(r['skipped_count'], 0)
+        self.assertNotIn('[merge:', err,
+                         'a clean merge must not warn')
+
+    def test_lex_failure_is_loud_but_nonfatal(self):
+        r, err = self._run(fail_lex=True)
+        self.assertEqual(r['applied_count'], 1,
+                         'a lex failure must not skip the merge')
+        for needle in ('[merge:lex]', 'RuntimeError', 'loser=2',
+                       'non-fatal'):
+            self.assertIn(needle, err, f'missing {needle!r} in: {err!r}')
+
+    def test_embeddings_failure_is_loud_but_nonfatal(self):
+        r, err = self._run(fail_nest=True)
+        self.assertEqual(r['applied_count'], 1)
+        self.assertIn('[merge:embeddings]', err)
+
+    def test_audit_failure_is_loud_but_nonfatal(self):
+        r, err = self._run(fail_audit=True)
+        self.assertEqual(r['applied_count'], 1)
+        self.assertIn('[merge:audit_log]', err)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)
