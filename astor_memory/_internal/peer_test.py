@@ -55,7 +55,21 @@ def _hits(peer_id: str) -> list[float]:
 _HITS: dict[str, list[float]] = {}
 
 
-def _rate_ok(peer_id: str) -> bool:
+def _budget_left(peer_id: str) -> bool:
+    """Is there room to probe this peer at all? Does not consume."""
+    now = time.time()
+    return len([t for t in _hits(peer_id) if t > now - 60]) < \
+        MAX_PER_PEER_PER_MINUTE
+
+
+def _charge(peer_id: str) -> bool:
+    """Spend one probe. False means the budget ran out.
+
+    Charged per request sent, not per test: a peer with three addresses
+    costs three probes when none of them answer, and a test that walked
+    every address for the price of one would be a free way to hammer a
+    peer -- the thing this limiter exists to prevent.
+    """
     now = time.time()
     hits = [t for t in _hits(peer_id) if t > now - 60]
     if len(hits) >= MAX_PER_PEER_PER_MINUTE:
@@ -109,7 +123,7 @@ def test_peer(peer_id: str, mode: str = "direct",
         out["latency_ms"] = int((time.time() - started) * 1000)
         return out
 
-    if not _rate_ok(peer_id):
+    if not _budget_left(peer_id):
         out["stage"] = "connect"
         out["error"] = "rate_limited"
         out["detail"] = f"这个 peer 一分钟最多测 {MAX_PER_PEER_PER_MINUTE} 次"
@@ -121,7 +135,7 @@ def test_peer(peer_id: str, mode: str = "direct",
     if mode == "relay":
         result = _test_via_relay(row, timeout=timeout)
     else:
-        result = _test_direct(row, timeout=timeout)
+        result = _test_direct(row, timeout=timeout, peer_id=peer_id)
 
     out.update(result)
     out["latency_ms"] = int((time.time() - started) * 1000)
@@ -129,7 +143,8 @@ def test_peer(peer_id: str, mode: str = "direct",
     return out
 
 
-def _test_direct(row: dict, timeout: float) -> dict:
+def _test_direct(row: dict, timeout: float,
+                 peer_id: str | None = None) -> dict:
     """The direct path: a signed search request to the peer's endpoint."""
     from .peer_identity import get_identity, init_identity
     from .peer_search import _endpoints_for, build_search_request
@@ -138,14 +153,13 @@ def _test_direct(row: dict, timeout: float) -> dict:
     if not endpoints:
         return {"stage": "connect", "error": "no_endpoint",
                 "detail": "这个 peer 没有可用的地址", "ok": False}
-    endpoint = endpoints[0]
     try:
         ident = get_identity() or init_identity()
     except Exception as exc:
         return {"stage": "sign", "error": "no_identity",
                 "detail": f"本机没有身份: {exc}", "ok": False}
 
-    def _url(include_nonce: bool) -> str:
+    def _url(endpoint: str, include_nonce: bool) -> str:
         request = build_search_request(
             query=_test_query(),
             requestor_peer_id=ident["peer_id"],
@@ -157,7 +171,7 @@ def _test_direct(row: dict, timeout: float) -> dict:
         return endpoint + "/v1/peer/public_search?req=" + urllib.parse.quote(
             request.to_query_string())
 
-    def _send(url: str):
+    def _send(url: str, endpoint: str):
         req = urllib.request.Request(url, headers={
             "Accept": "application/json",
             "User-Agent": "astor-memory/peer-test",
@@ -166,22 +180,57 @@ def _test_direct(row: dict, timeout: float) -> dict:
             with _OPENER.open(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8")), None
         except urllib.error.HTTPError as exc:
+            # The node answered with a refusal. A different address points
+            # at the same node, so the caller stops instead of trying the
+            # next one -- the same rule the dispatch path uses.
             raw = exc.read().decode("utf-8", "replace")
             try:
                 err = json.loads(raw)
             except Exception:
                 err = {"error": f"http_{exc.code}"}
+            err.setdefault("detail", f"HTTP {exc.code}")
+            err["http_status"] = exc.code
             return None, err
         except Exception as exc:
+            # No HTTP answer at all (timeout / DNS / connection refused):
+            # this address did not deliver, but the next one might.
             return None, {"error": "unreachable",
                           "detail": f"连不上 {endpoint}: {exc}"}
 
-    body, err = _send(_url(True))
-    if err is not None and err.get("error") == "bad_signature":
-        # A peer older than v1.17.64 rebuilds the signed payload without
-        # the nonce, so it cannot verify a six-part signature. Retry in
-        # the legacy five-part form -- that is the form it verifies.
-        body, err = _send(_url(False))
+    # Try every address in order, not just the primary. The dispatcher
+    # already does this for real searches; the test used to probe only
+    # endpoints[0], so a flaky or off-network primary read as
+    # "unreachable" while the public alternate would have answered.
+    body, err = None, {"error": "unreachable", "detail": "没有可用的地址"}
+    for endpoint in endpoints:
+        if peer_id is not None and not _charge(peer_id):
+            # Walking every address must cost what it sends, or a peer
+            # with three dead addresses is three free probes per click.
+            return {"stage": "connect", "error": "rate_limited",
+                    "detail": f"这个 peer 一分钟最多测 "
+                              f"{MAX_PER_PEER_PER_MINUTE} 次", "ok": False}
+        body, err = _send(_url(endpoint, True), endpoint)
+        if err is not None and err.get("error") == "bad_signature":
+            # A peer older than v1.17.64 rebuilds the signed payload
+            # without the nonce, so it cannot verify a six-part
+            # signature. Retry in the legacy five-part form on the same
+            # address -- that is the form it verifies.
+            if peer_id is not None and not _charge(peer_id):
+                return {"stage": "connect", "error": "rate_limited",
+                        "detail": f"这个 peer 一分钟最多测 "
+                                  f"{MAX_PER_PEER_PER_MINUTE} 次",
+                        "ok": False}
+            body, err = _send(_url(endpoint, False), endpoint)
+        if err is None:
+            break
+        if err.get("error") == "unreachable":
+            continue
+        status = err.get("http_status")
+        if status is not None and status >= 500:
+            # A proxy in front of the peer could not reach the origin.
+            # Not a refusal -- the next address may be the one that works.
+            continue
+        break
     if err is not None:
         code = err.get("error") or "unknown"
         if code == "unreachable":
@@ -214,6 +263,14 @@ def _test_via_relay(row: dict, timeout: float) -> dict:
     if not relay_url:
         return {"stage": "connect", "error": "no_endpoint",
                 "detail": "这个 peer 没有 relay 地址", "ok": False}
+
+    peer_id = row.get("peer_id")
+    if peer_id is not None and not _charge(peer_id):
+        # One address on this path, so one probe -- but it still has to
+        # cost something, or relay mode is an unmetered way in.
+        return {"stage": "connect", "error": "rate_limited",
+                "detail": f"这个 peer 一分钟最多测 "
+                          f"{MAX_PER_PEER_PER_MINUTE} 次", "ok": False}
 
     try:
         ident = get_identity() or init_identity()

@@ -627,30 +627,21 @@ def dispatch_search_to_peers(
                 error='no_endpoint',
             ))
             continue
-        endpoint = endpoints[0]
-        url = endpoint + '/v1/peer/public_search?req=' + urllib.parse.quote(
-            request.to_query_string()
-        )
-        req = urllib.request.Request(
-            url,
-            # v1.16.83: a real User-Agent. urllib's default
-            # "Python-urllib/3.x" is rejected by Cloudflare with error
-            # 1010 (browser integrity check), so a peer search across
-            # the public internet fails with a 403 that never reaches
-            # the origin — no server log, no explanation.
-            headers={"Accept": "application/json",
-                     "User-Agent": "astor-memory/peer-search"},
-            method='GET',
-        )
         # Try each address in turn; the first that answers wins. An
         # address that times out costs one timeout, not a failed search.
         last_error = 'no_endpoint'
+        answered = False
         for endpoint in endpoints:
             url = endpoint + '/v1/peer/public_search?req=' + urllib.parse.quote(
                 request.to_query_string()
             )
             req = urllib.request.Request(
                 url,
+                # v1.16.83: a real User-Agent. urllib's default
+                # "Python-urllib/3.x" is rejected by Cloudflare with error
+                # 1010 (browser integrity check), so a peer search across
+                # the public internet fails with a 403 that never reaches
+                # the origin — no server log, no explanation.
                 headers={"Accept": "application/json",
                          "User-Agent": "astor-memory/peer-search"},
                 method='GET',
@@ -684,20 +675,36 @@ def dispatch_search_to_peers(
                         truncated=bool(data.get('truncated', False)) or dropped,
                         error=data.get('error'),
                     ))
+                    answered = True
                     break
             except urllib.error.HTTPError as e:
                 # 4xx is the peer's own answer -- it understood and
-                # refused. Trying the next address would be talking to
-                # the same node anyway, so stop.
+                # refused, and a different address reaches the same node,
+                # so stop. 5xx is not a refusal: a reverse proxy in front
+                # of the peer answers 502/503/504 when it cannot reach the
+                # origin, which is exactly when the next address (the LAN
+                # one) is worth trying.
                 last_error = f'HTTP {e.code}'
-                break
+                if e.code < 500:
+                    # The peer refused. Still owes the caller one response:
+                    # every caller zips targets against responses, so a
+                    # missing entry shifts every later peer's results onto
+                    # the wrong peer_id.
+                    responses.append(PeerSearchResponse(
+                        requestor_peer_id=request.requestor_peer_id,
+                        results=(),
+                        error=last_error,
+                    ))
+                    answered = True
+                    break
+                continue
             except urllib.error.URLError as e:
                 last_error = f'URLError: {e.reason}'
                 continue
             except (TimeoutError, json.JSONDecodeError, Exception) as e:
                 last_error = f'{type(e).__name__}: {e}'
                 continue
-        else:
+        if not answered:
             responses.append(PeerSearchResponse(
                 requestor_peer_id=request.requestor_peer_id,
                 results=(),

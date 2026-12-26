@@ -1,3 +1,43 @@
+## 1.17.124
+
+### Fixed
+- **`peer test` probed one address; the real search walked all of them.**
+  `_test_direct` read `endpoints[0]` and stopped, while
+  `dispatch_search_to_peers` already tried every address in order. A peer
+  reachable on the LAN and by its public name reported `stage=connect
+  unreachable` whenever the primary was flaky or the operator was off the
+  network, even though an alternate would have answered. The test now
+  walks the same list the dispatcher does.
+
+- **A 5xx was treated as a refusal, so a proxy outage hid a working
+  address.** Both paths stopped on any `HTTPError` on the grounds that
+  "4xx is the peer's own answer". A 502/503/504 is not the peer's answer:
+  a reverse proxy in front of it could not reach the origin, which is
+  exactly when the next address is worth trying. Both now stop on 4xx and
+  continue on 5xx.
+
+- **A peer that answered 4xx produced no response at all, misaligning
+  every later peer.** The endpoint loop's `break` skipped the `for/else`
+  that appends the error response, so that peer vanished from the result
+  list — and all three callers (`server.py`, `peer_recall.py`, `cli/main.py`)
+  zip targets against responses. One refusing peer shifted every
+  subsequent peer's results onto the wrong `peer_id`. Each target now owes
+  exactly one response. The dead pre-loop `url`/`req` build that the loop
+  immediately overwrote went with it.
+
+- **The test limiter charged one probe per test, not per request.** With
+  several addresses a single click could send three requests for the price
+  of one, which is the free-hammering route
+  `test_a_test_query_still_costs_the_peer_its_budget` exists to close. The
+  budget is now spent per request sent, including the legacy five-part
+  retry and the relay path.
+
+### Added
+- `tests/test_peer_multifallback.py` (10 tests) pins all four: fallback
+  past a dead primary, fallback past a 5xx, no fallback past a 4xx, one
+  response per target, and per-request accounting. Six of them fail against
+  the previous code.
+
 ## 1.17.123
 
 ### Fixed
