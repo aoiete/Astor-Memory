@@ -153,6 +153,7 @@ function escapeHtml(s) {
       // S20 (2026-09-25): show server version in header so operator sees ship
       // bumps immediately. /v1/health is fast + has version field (no cache layer).
       fetchHealth().catch(() => {});
+      fetchUpgrade().catch(() => {});
       return d;
     } catch (e) {
       console.error('dashboard fetch failed:', e);
@@ -170,10 +171,58 @@ function escapeHtml(s) {
       const el = document.getElementById('version-badge');
       if (el && h.version) {
         el.textContent = 'v' + h.version;
-        el.title = 'astor-memory v' + h.version + ' (' + (h.status || 'unknown') + ')';
+        // v1.17.125: the commit and the start time are what separate
+        // "running the newest code" from "started before the last pull".
+        const bits = ['astor-memory v' + h.version, h.status || 'unknown'];
+        if (h.commit) bits.push('commit ' + h.commit);
+        if (h.started_at) bits.push('started ' + h.started_at);
+        el.title = bits.join(' · ');
       }
     } catch (e) {
       // silent
+    }
+  }
+
+  // v1.17.125: an upgrade is something the operator decides, so the page
+  // only says one is available and offers the button. Never automatic.
+  async function fetchUpgrade() {
+    const bar = document.getElementById('upgrade-bar');
+    if (!bar) return;
+    try {
+      const r = await fetch('/v1/upgrade/status');
+      if (!r.ok) return;
+      const u = await r.json();
+      if (!u.update_available) return;
+      bar.hidden = false;
+      bar.querySelector('.upgrade-text').textContent =
+        '新版本 v' + u.latest + ' 可用（当前 v' + u.current + '）';
+      const btn = bar.querySelector('.upgrade-btn');
+      const note = bar.querySelector('.upgrade-note');
+      if (u.install !== 'git') {
+        btn.hidden = true;
+        note.textContent = u.error || '这个安装不是 git 检出，无法自动升级';
+        return;
+      }
+      if (u.dirty) {
+        btn.hidden = true;
+        note.textContent = '代码树有本地修改，先提交或 stash 才能升级';
+        return;
+      }
+      btn.onclick = async () => {
+        btn.disabled = true;
+        note.textContent = '正在拉取…';
+        try {
+          const pr = await fetch('/v1/upgrade/apply', { method: 'POST' });
+          const res = await pr.json();
+          note.textContent = res.ok
+            ? '已拉取。重启 server 后生效。'
+            : ('升级失败：' + (res.error || pr.status));
+        } catch (e) {
+          note.textContent = '升级失败：' + e.message;
+        }
+      };
+    } catch (e) {
+      // silent — an upgrade hint is not worth an error banner
     }
   }
 

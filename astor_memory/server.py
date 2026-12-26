@@ -210,6 +210,32 @@ _DASHBOARD_TTL_SEC = 30  # 2026-09-25 S18: tighter TTL
 # restoring here to fix NameError on /v1/health.
 _pii_gate_stats: dict = {"block_count": 0, "redact_count": 0}
 
+# v1.17.125: which build is answering, and since when. A version string
+# alone cannot separate "running the newest code" from "started before the
+# last pull", and a node that had been serving a months-old build while
+# its checkout was current took most of a session to diagnose.
+_PROCESS_STARTED_AT = __import__('datetime').datetime.now(
+    __import__('datetime').timezone.utc).isoformat()
+_RUNNING_COMMIT: str | None = None
+
+
+def _running_commit() -> str | None:
+    """The commit this process imported its code from, resolved once."""
+    global _RUNNING_COMMIT
+    if _RUNNING_COMMIT is not None:
+        return _RUNNING_COMMIT or None
+    _RUNNING_COMMIT = ""
+    try:
+        from ._internal.upgrade import repo_root, _run
+        root = repo_root()
+        if root is not None:
+            r = _run(["rev-parse", "--short", "HEAD"], root, 10)
+            if r.returncode == 0:
+                _RUNNING_COMMIT = (r.stdout or "").strip()
+    except Exception:
+        pass
+    return _RUNNING_COMMIT or None
+
 # v1.16.x (2026-10-01): Read LRU+TTL cache — /v1/read checks first.
 _READ_CACHE: dict = {}  # key=(query,tier,user,top_k) -> (timestamp, results)
 import time as _rc_init_t
@@ -2561,6 +2587,12 @@ def create_app(astor_dir: str | None = None) -> Flask:
         result = {
             'status': 'ok',
             'version': __version__,
+            # v1.17.125: the version string cannot tell "running the newest
+            # code" from "started before the last pull". Both answers are
+            # cheap and both were needed to diagnose a node whose health
+            # looked fine while it served a build from months earlier.
+            'commit': _running_commit(),
+            'started_at': _PROCESS_STARTED_AT,
             # v1.16.50: mask on-disk path; expose only dir basename.
             'astor_dir': _astor_public_dir_label(get_default_astor_dir()),
             'dbs': {
@@ -3861,6 +3893,29 @@ def create_app(astor_dir: str | None = None) -> Flask:
             "tier_fk_sweep": tier_sweep,
             "ship_c_warn": ship_c_warn,
         })
+
+    @app.route('/v1/upgrade/status', methods=['GET'])
+    def upgrade_status():
+        """Is a newer release out, and can this install be pulled forward?
+
+        Read-only: one `git ls-remote`, nothing on disk. Behind the
+        passcode gate like every other /v1 route that is not a liveness
+        probe.
+        """
+        from ._internal import upgrade as _up
+        return jsonify(_up.status())
+
+    @app.route('/v1/upgrade/apply', methods=['POST'])
+    def upgrade_apply():
+        """Fast-forward the checkout. Does NOT restart the server.
+
+        Restarting from inside the process would kill the request that
+        asked for it, and on a node with a watchdog the two race. The
+        caller restarts.
+        """
+        from ._internal import upgrade as _up
+        result = _up.apply()
+        return jsonify(result), (200 if result.get('ok') else 409)
 
     @app.route('/v1/auth/passcode', methods=['POST'])
     def auth_passcode():

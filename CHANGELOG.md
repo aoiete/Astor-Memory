@@ -1,3 +1,32 @@
+## 1.17.125
+
+### Added
+- **The dashboard says when an upgrade exists, and offers to pull it.**
+  `/v1/upgrade/status` compares the running version against the newest tag
+  upstream (`git ls-remote --tags`, so nothing is fetched and nothing on
+  disk is touched) and reports whether this install can be pulled forward
+  at all. `/v1/upgrade/apply` fast-forwards the checkout. The button never
+  restarts the server: restarting from inside the process would kill the
+  request that asked for it, and on a node with a watchdog the two race.
+
+  The status also names the failure modes that used to be invisible: a
+  non-git install reads a copy in site-packages that no pull can reach,
+  and a dirty checkout refuses to pull rather than half-overwriting local
+  edits. Both render as a note instead of a button.
+
+- **`/v1/health` reports the commit and the process start time.** A
+  version string cannot separate "running the newest code" from "started
+  before the last pull". A node whose checkout was current while it served
+  a build from months earlier took most of a session to diagnose by hand;
+  both answers are now in the health payload, and the version badge's
+  tooltip shows them.
+
+### Added (tests)
+- `tests/test_upgrade_status.py` (11 tests): tag parsing orders
+  numerically, a failed `ls-remote` is `None` rather than an exception, a
+  package install and a dirty checkout are each reported, and a clean pull
+  still says a restart is required.
+
 ## 1.17.124
 
 ### Fixed
