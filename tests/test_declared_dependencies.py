@@ -58,11 +58,22 @@ def _manifest() -> dict:
 
 
 def _entry_point_targets() -> list[tuple[str, str]]:
-    """(entry point name, module) for every declared console script."""
+    """(entry point name, module) for every declared entry point.
+
+    2026-12-26: this read `[project.scripts]` only, while the docstring
+    above claimed it also covered `[project.entry-points.*]`. An
+    entry-point group pointing at `astor_memory_mcp.server` -- a module
+    that has never existed in this repo -- was therefore invisible to
+    `test_every_entry_point_module_exists`, which is the test written
+    for exactly that regression.
+    """
     proj = _manifest()["project"]
     out = []
     for name, target in (proj.get("scripts") or {}).items():
         out.append((name, target.partition(":")[0]))
+    for group, members in (proj.get("entry-points") or {}).items():
+        for name, target in (members or {}).items():
+            out.append((f"{group}:{name}", target.partition(":")[0]))
     return out
 
 

@@ -1,3 +1,32 @@
+## 1.17.127
+
+### Fixed
+- **The package advertised an MCP server that does not exist.**
+  `[project.entry-points."astor_memory.mcp_servers"]` pointed at
+  `astor_memory_mcp.server:main`, and no `astor_memory_mcp` package has
+  ever existed in this repository -- the name survived an earlier plan
+  that was dropped. A clean install therefore shipped metadata
+  advertising a server that raised `ModuleNotFoundError` the moment any
+  MCP client tried to load it.
+
+  The MCP server ships inside `astor_memory` and is reached through
+  `am mcp serve` (driven as a real subprocess by
+  `tests/test_mcp_stdio.py`). The entry-point group and the
+  `mcp/astor_memory_mcp/` sdist include, which named the same
+  non-existent path, are both gone. Nothing that worked stops working.
+
+- **The test written for that regression could not see it.**
+  `test_declared_dependencies.py::_entry_point_targets()` read
+  `[project.scripts]` only, while the module docstring claimed it also
+  covered `[project.entry-points.*]`. The dangling group was invisible
+  to `test_every_entry_point_module_exists` -- the test whose own
+  docstring describes this exact failure. It now reads every group.
+
+### Added (tests)
+- Re-adding the dangling entry-point now fails
+  `test_every_entry_point_module_exists` with the module name in the
+  message (verified by re-adding it and re-running).
+
 ## 1.17.126
 
 ### Fixed
