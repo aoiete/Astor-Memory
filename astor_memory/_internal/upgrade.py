@@ -82,8 +82,10 @@ def status() -> dict:
         r = _run(["status", "--porcelain"], root, 30)
         if r.returncode == 0:
             out["dirty"] = bool((r.stdout or "").strip())
-    except Exception as exc:
-        out["error"] = f"git unavailable: {exc}"
+    except Exception:
+        # Keep this one line: the dashboard shows it verbatim.
+        out["error"] = ("git not found on this host, upgrade check disabled -- "
+                        "set the ASTOR_GIT env var if git lives somewhere unusual")
         return out
 
     latest = latest_tag(root)
@@ -106,8 +108,9 @@ def apply() -> dict:
         return {"ok": False, "error": "not a git checkout; cannot pull"}
     try:
         r = _run(["status", "--porcelain"], root, 30)
-    except Exception as exc:
-        return {"ok": False, "error": f"git unavailable: {exc}"}
+    except Exception:
+        return {"ok": False, "error": "git not found on this host; "
+                                       "cannot pull"}
     if r.returncode != 0:
         return {"ok": False, "error": (r.stderr or "git status failed").strip()}
     if (r.stdout or "").strip():

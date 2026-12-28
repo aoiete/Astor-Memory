@@ -66,6 +66,14 @@ def _candidates() -> list[str]:
     ):
         if p.is_file():
             out.append(str(p))
+    # Per-user install (Git for Windows installs to LOCALAPPDATA by default
+    # since 2.28). A scheduled-task context often has no git on PATH at all,
+    # so these locations are where the lookup actually has to work.
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        p = Path(local) / "Programs" / "Git" / "cmd" / "git.exe"
+        if p.is_file():
+            out.append(str(p))
     seen: set[str] = set()
     uniq: list[str] = []
     for c in out:

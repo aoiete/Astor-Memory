@@ -211,10 +211,11 @@ function escapeHtml(s) {
       const u = await r.json();
       if (u.error) {
         btn.hidden = true;
-        // A synced-copy deployment cannot self-upgrade and never will;
-        // that is a normal configuration, so it stays quiet rather than
-        // wearing the same amber as "an upgrade is waiting for you".
-        show('无法检查升级', u.error, true);
+        // A check we could not run (no git, synced copy, ...) looks like
+        // "nothing to upgrade" -- the real upgrade, if one exists, still
+        // lights this bar amber via update_available. The note says the
+        // check did not run, nothing more.
+        show('没有可用升级', '升级检查未运行（当前 v' + u.current + '）', true);
         return;
       }
       if (!u.update_available) {

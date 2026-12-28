@@ -1,3 +1,17 @@
+## 1.17.129
+
+### Fixed
+- **`git not found` on hosts where git lives outside the server's PATH.**
+  `find_git()` now also looks at the per-user install
+  (`%LOCALAPPDATA%\Programs\Git\cmd\git.exe`), which is where Git for
+  Windows has defaulted since 2.28 and which a scheduled-task PATH
+  typically never lists.
+- **The upgrade bar dumped raw OS errors at the operator.** The
+  not-checkable state now reads "没有可用升级 / 升级检查未运行（当前 vX）"
+  in muted grey; amber still means an upgrade is actually waiting.
+
+---
+
 ## 1.17.128
 
 ### Fixed
