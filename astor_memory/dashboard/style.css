@@ -1470,3 +1470,15 @@ body {
 }
 .upgrade-bar[hidden] { display: none; }
 .upgrade-note { opacity: 0.75; }
+
+/* v1.17.128: "cannot determine" is a normal state for a synced-copy
+   deployment, not a warning -- keep it quiet. Amber stays for "an
+   upgrade is waiting" and "an upgrade is blocked". */
+.upgrade-bar.muted {
+  background: transparent;
+  border-bottom-color: var(--border, rgba(128, 128, 128, 0.25));
+  color: var(--muted-foreground, #888);
+  font-size: 12px;
+  padding: 5px 16px;
+}
+.upgrade-bar.muted .upgrade-note { opacity: 0.6; }

@@ -188,19 +188,44 @@ function escapeHtml(s) {
   async function fetchUpgrade() {
     const bar = document.getElementById('upgrade-bar');
     if (!bar) return;
+    const text = bar.querySelector('.upgrade-text');
+    const btn = bar.querySelector('.upgrade-btn');
+    const note = bar.querySelector('.upgrade-note');
+    // v1.17.128: every early return used to hide the bar without saying
+    // why, so a 401 or a git failure looked exactly like "up to date".
+    // Anything we could not determine is now shown as a note.
+    const show = (t, n, muted) => {
+      bar.hidden = false;
+      bar.classList.toggle('muted', !!muted);
+      text.textContent = t;
+      note.textContent = n || '';
+    };
     try {
       const r = await fetch('/v1/upgrade/status');
-      if (!r.ok) return;
+      if (!r.ok) {
+        btn.hidden = true;
+        show('升级检查失败', 'HTTP ' + r.status + (r.status === 401
+          ? '（需要 passcode）' : ''), true);
+        return;
+      }
       const u = await r.json();
-      if (!u.update_available) return;
-      bar.hidden = false;
-      bar.querySelector('.upgrade-text').textContent =
-        '新版本 v' + u.latest + ' 可用（当前 v' + u.current + '）';
-      const btn = bar.querySelector('.upgrade-btn');
-      const note = bar.querySelector('.upgrade-note');
+      if (u.error) {
+        btn.hidden = true;
+        // A synced-copy deployment cannot self-upgrade and never will;
+        // that is a normal configuration, so it stays quiet rather than
+        // wearing the same amber as "an upgrade is waiting for you".
+        show('无法检查升级', u.error, true);
+        return;
+      }
+      if (!u.update_available) {
+        bar.hidden = true;
+        return;
+      }
+      btn.hidden = false;
+      show('新版本 v' + u.latest + ' 可用（当前 v' + u.current + '）', '');
       if (u.install !== 'git') {
         btn.hidden = true;
-        note.textContent = u.error || '这个安装不是 git 检出，无法自动升级';
+        note.textContent = '这个安装不是 git 检出，无法自动升级';
         return;
       }
       if (u.dirty) {
@@ -222,7 +247,8 @@ function escapeHtml(s) {
         }
       };
     } catch (e) {
-      // silent — an upgrade hint is not worth an error banner
+      btn.hidden = true;
+      show('升级检查失败', e.message);
     }
   }
 

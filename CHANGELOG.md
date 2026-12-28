@@ -1,3 +1,19 @@
+## 1.17.128
+
+### Fixed
+- **The dashboard's upgrade hint hid every failure, so "cannot upgrade" looked
+  exactly like "up to date".** `fetchUpgrade()` returned early on a
+  non-OK response and again on `update_available === false`, before it
+  ever looked at the `error` field `status()` sets when git is
+  unavailable or the running code is not a checkout. A node whose
+  runtime is a synced copy therefore showed no bar and no reason at
+  all.
+
+  Anything the check could not determine is now shown as a note: an
+  HTTP status (401 says it needs the passcode), the `error` string from
+  the server, or the exception message. A clean "up to date" still hides
+  the bar.
+
 ## 1.17.127
 
 ### Fixed
