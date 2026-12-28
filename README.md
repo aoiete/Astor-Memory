@@ -162,24 +162,24 @@ front it with a Cloudflare Tunnel, nginx, or a peer-anything reverse
 proxy — the server does not bind to `0.0.0.0` unless you pass
 `--host 0.0.0.0`.
 
-Install from source (not yet published to PyPI) with a single
-command; `am` becomes available as a console script:
+Install from PyPI:
+
+```bash
+pip install astor-memory
+```
+
+`am` becomes available as a console script.
+
+If you want `git pull` to be the upgrade path, install the checkout
+editable instead — a non-editable install puts a copy of the package
+in site-packages, and with a checkout around, the question "which one
+is the server running" has no good answer:
 
 ```bash
 git clone https://github.com/aoiete/ASTOR-Memory.git Astor-Code
 cd Astor-Code
 pip install -e .
 ```
-
-Install it editable. A non-editable install puts a copy of the package
-in site-packages, and then a checkout, a site-packages copy and a
-runtime tree all hold code, and the question "which one is the server
-running" has no good answer. Editable makes the checkout the only
-copy: `git pull` is the upgrade.
-
-Optional `[muse]` extra installs the Muse adapter package. Once the
-project is published to PyPI this becomes plain `pip install
-astor-memory`.
 
 Requires Python 3.10–3.14.
 
@@ -247,12 +247,12 @@ directions, so a client cannot reach another user's memory.
 ## Quick start
 
 ```bash
-# Install (not yet on PyPI — install from a checkout, editable)
+# Install
+pip install astor-memory
+# or from a git checkout, editable (upgrade = git pull)
 git clone https://github.com/aoiete/Astor-Memory.git
 cd Astor-Memory
 pip install -e .
-# or, with the Muse adapter
-pip install -e ".[muse]"
 
 # Windows: check the host can run astor BEFORE starting anything.
 # Takes a second. If the Visual C++ runtime is too old for onnxruntime,

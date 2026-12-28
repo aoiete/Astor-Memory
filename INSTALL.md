@@ -32,7 +32,7 @@ catches the one failure that otherwise looks like astor being broken.
 > [below](#why-this-section-exists)). On Linux and macOS there is no such
 > prerequisite.
 
-From PyPI instead of source:
+The plain install, straight from PyPI (no checkout to keep in sync):
 
 ```bash
 pip install astor-memory

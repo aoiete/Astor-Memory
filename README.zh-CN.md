@@ -122,20 +122,21 @@ CLI(`am`)、REST(`/v1/...`)、MCP 工具,还有一个 dashboard。同一个 serv
 
 Server 默认绑定 `127.0.0.1:7803`。远程访问请用 Cloudflare Tunnel、nginx 或 peer-anything 反向代理 —— server 不会绑定 `0.0.0.0`,除非你显式传 `--host 0.0.0.0`。
 
-尚未发布到 PyPI,从源码安装(一条命令),之后 `am` 成为 console script:
+从 PyPI 安装,`am` 即成为 console script:
+
+```bash
+pip install astor-memory
+```
+
+想让 `git pull` 就是升级,改用 checkout editable 安装 —— 非 editable
+安装会在 site-packages 放一份包副本,"现在跑的是哪一份"就没有好
+答案:
 
 ```bash
 git clone https://github.com/aoiete/ASTOR-Memory.git Astor-Code
 cd Astor-Code
 pip install -e .
 ```
-
-请用 editable 方式安装。非 editable 安装会在 site-packages 里放一份包副本,
-于是 checkout、site-packages 副本和 runtime 树里都有代码,"现在跑的是哪一份"
-就没有好答案。editable 让 checkout 成为唯一副本:`git pull` 就是升级。
-
-可选 `[muse]` extra 安装 Muse 适配器包。发布到 PyPI 后会改成
-`pip install astor-memory`。
 
 需要 Python 3.10–3.14。
 
@@ -202,12 +203,12 @@ claude mcp add astor-memory -- am mcp serve
 ## 快速开始
 
 ```bash
-# 安装(尚未发布到 PyPI —— 从 checkout 装,editable)
+# 安装
+pip install astor-memory
+# 或者从 git checkout editable 装(升级 = git pull)
 git clone https://github.com/aoiete/Astor-Memory.git
 cd Astor-Memory
 pip install -e .
-# 或带 Muse 适配器
-pip install -e ".[muse]"
 
 # Windows:启动任何东西之前,先确认这台机器能跑 astor。
 # 只要一秒。如果 Visual C++ runtime 对 onnxruntime 来说太旧,
