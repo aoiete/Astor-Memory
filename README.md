@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-> **The peer-to-peer public memory layer for AI agents.** Your private memory stays on your machine; public knowledge is shared peer-to-peer — no central server, no vendor lock-in.
+> **The peer-to-peer public memory layer for AI agents.** Your private memory stays on your machine; public knowledge is shared across nodes and across owners — no central server, no vendor lock-in, and no single team that owns the commons.
 
 > **中文文档:** [README.zh-CN.md](README.zh-CN.md) · **Dashboard:** [docs/dashboard.md](docs/dashboard.md) · **Architecture:** [docs/architecture.md](docs/architecture.md) · **API:** [docs/api.md](docs/api.md)
 
@@ -25,6 +25,21 @@ single custodian of the commons.
 private_<you>, source    private_<peer>, source
 (never leave this machine) (never leave this machine)
 ```
+
+### Where this sits
+
+| | Single-machine memory | Team shared bank | Astor peer public |
+|---|---|---|---|
+| **Owners** | one | one team | many, independent |
+| **Topology** | one node | one server, many seats | node ↔ node, no centre |
+| **Who can read the shared layer** | nobody | everyone in the team | any peer you have approved |
+| **Who controls it** | you | whoever runs the bank | you, per peer and per topic |
+| **Private tier** | local | local or hosted | never leaves your machine |
+| **What happens if the operator disappears** | nothing | the bank goes with them | every node keeps its own copy |
+
+The difference that matters is the last two rows. A team bank is shared
+*inside* one owner; a peer public tier is shared *between* owners, each
+of whom keeps a full local copy and decides separately who to trust.
 
 ### 1. One machine, many users, many bots
 

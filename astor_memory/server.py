@@ -3917,6 +3917,92 @@ def create_app(astor_dir: str | None = None) -> Flask:
         result = _up.apply()
         return jsonify(result), (200 if result.get('ok') else 409)
 
+    # v1.17.130: the injection channel could not tell a useful injection
+    # from noise. /v1/read puts up to two lessons in front of the caller
+    # and nothing ever came back, so "did that help?" had no answer and
+    # the same failure kept recurring. A caller that reports closes the
+    # loop; a caller that does not changes nothing.
+    _INJECT_VERDICTS = ('used', 'already_knew', 'all_clear', 'outdated')
+
+    @app.route('/v1/inject/feedback', methods=['POST'])
+    def inject_feedback():
+        """Record what the caller did with an injected lesson.
+
+        Body: {"verdict": "used"|"already_knew"|"all_clear"|"outdated",
+               "fact_ids": [12, 34], "query": "...", "tier": "public"}
+
+        `outdated` is recorded, never acted on: a client that mis-reports
+        must not be able to silence a good lesson, so suppression stays a
+        human decision. The verdict is the signal, not the switch.
+        """
+        from ._internal.audit_logger import astor_audit
+        body = request.get_json(silent=True) or {}
+        verdict = (body.get('verdict') or '').strip()
+        if verdict not in _INJECT_VERDICTS:
+            return jsonify({
+                'ok': False,
+                'error': 'verdict must be one of ' + ', '.join(_INJECT_VERDICTS),
+            }), 400
+        fact_ids = body.get('fact_ids') or []
+        if not isinstance(fact_ids, list) or not fact_ids:
+            return jsonify({'ok': False, 'error': 'fact_ids must be a non-empty list'}), 400
+        tier = (body.get('tier') or 'public').strip()
+        if tier not in ('public', 'source', 'private'):
+            return jsonify({'ok': False, 'error': 'tier must be public, source or private'}), 400
+        try:
+            actor = astor_current_acl().actor
+        except Exception:
+            actor = 'unknown'
+        query = (body.get('query') or '')[:300]
+        recorded = 0
+        for fid in fact_ids[:50]:
+            try:
+                astor_audit(
+                    actor=actor, tier=tier, action='inject_feedback',
+                    target=f'memory_canonical/id={int(fid)}',
+                    metadata={'verdict': verdict, 'query': query},
+                )
+                recorded += 1
+            except Exception as exc:
+                _safe_stderr_write(
+                    f'[astor.server] inject_feedback audit failed: '
+                    f'{type(exc).__name__}: {exc}\n')
+        return jsonify({'ok': True, 'recorded': recorded, 'verdict': verdict})
+
+    @app.route('/v1/inject/stats', methods=['GET'])
+    def inject_stats():
+        """Injection usefulness, from the feedback that came back.
+
+        `hit_rate` is used / (used + already_knew + outdated): a lesson
+        the caller already knew is not a hit, and one that is outdated is
+        a miss. `all_clear` means the caller had nothing to report, so it
+        is counted but excluded from the rate.
+
+        A node whose clients never report has zero rows, and that is the
+        honest answer -- not 0% and not 100%.
+        """
+        from ._internal.audit_logger import astor_query_audit
+        try:
+            rows = astor_query_audit(action='inject_feedback', limit=200)
+        except Exception as exc:
+            return jsonify({'error': f'{type(exc).__name__}: {exc}'}), 500
+        counts = {v: 0 for v in _INJECT_VERDICTS}
+        per_fact: dict = {}
+        for r in rows:
+            v = (r.get('metadata') or {}).get('verdict')
+            if v in counts:
+                counts[v] += 1
+                key = r.get('target') or ''
+                per_fact.setdefault(key, {k: 0 for k in _INJECT_VERDICTS})[v] += 1
+        judged = counts['used'] + counts['already_knew'] + counts['outdated']
+        return jsonify({
+            'reported': sum(counts.values()),
+            'counts': counts,
+            'hit_rate': round(counts['used'] / judged, 4) if judged else None,
+            'outdated_facts': sorted(
+                (k for k, v in per_fact.items() if v['outdated']), reverse=True)[:20],
+        })
+
     @app.route('/v1/auth/passcode', methods=['POST'])
     def auth_passcode():
         '''Exchange the passcode for a session token.

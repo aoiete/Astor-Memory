@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-> **面向 AI agent 的点对点公开记忆层。** 私有记忆留在你自己的机器上;公开知识在可信节点之间点对点流通 —— 没有中心 server,没有供应商锁定。
+> **面向 AI agent 的点对点公开记忆层。** 私有记忆留在你自己的机器上;公开知识跨节点、跨所有者流通 —— 没有中心 server,没有供应商锁定,也没有哪个团队独占公共知识。
 
 > **English:** [README.md](README.md) · **Dashboard 文档:** [docs/dashboard.md](docs/dashboard.md) · **架构:** [docs/architecture.md](docs/architecture.md) · **API:** [docs/api.md](docs/api.md)
 
@@ -24,6 +24,21 @@ server,带点对点的公开层:你 agent 的私有记忆留在自己机器上,�
 private_<你>, source    private_<peer>, source
 (永不离开本机)          (永不离开本机)
 ```
+
+### 定位
+
+| | 单机记忆 | 团队共享 bank | Astor peer public |
+|---|---|---|---|
+| **所有者** | 一个 | 一个团队 | 多个,互相独立 |
+| **拓扑** | 单节点 | 一台 server,多个席位 | 节点 ↔ 节点,无中心 |
+| **谁能读共享层** | 没人 | 团队内所有人 | 你批准过的 peer |
+| **谁控制它** | 你 | 跑 bank 的人 | 你,按 peer、按主题分别决定 |
+| **私有档** | 本地 | 本地或托管 | 永不离开你的机器 |
+| **运营者消失了会怎样** | 无影响 | bank 跟着走 | 每个节点都留着完整副本 |
+
+关键差别在最后两行。团队 bank 是在**一个所有者内部**共享;peer public
+是在**所有者之间**共享 —— 每个所有者都留着完整本地副本,各自独立决定
+信任谁。
 
 ### 1. 一台机器,多个用户,多个 bot
 

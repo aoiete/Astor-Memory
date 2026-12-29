@@ -467,6 +467,62 @@ For full design rationale + eval deltas, see
 
 ---
 
+### `POST /v1/inject/feedback`  *(v1.17.130)*
+
+Report what the caller did with a lesson that `/v1/read` injected.
+
+`/v1/read` prepends up to two lessons to its results. Before this route
+nothing came back, so "did that injection help?" had no answer and the
+same failure kept recurring. A caller that reports closes the loop; a
+caller that does not changes nothing.
+
+**Body**
+
+| Field | Required | Default | Notes |
+|---|---|---|---|
+| `verdict` | yes | — | `used` \| `already_knew` \| `all_clear` \| `outdated` |
+| `fact_ids` | yes | — | Non-empty list; capped at 50 per call |
+| `query` | no | `""` | Truncated to 300 chars; stored for later analysis |
+| `tier` | no | `public` | `public` \| `source` \| `private` |
+
+**Response 200** — `{"ok": true, "recorded": 2, "verdict": "used"}`.
+One audit row per fact id, `action='inject_feedback'`,
+`target='memory_canonical/id=<fid>'`.
+
+**`outdated` is recorded, never acted on.** A client that mis-reports
+must not be able to silence a good lesson, so suppression stays a human
+decision — the verdict is the signal, not the switch. Use
+`GET /v1/inject/stats` to see which facts callers keep calling outdated.
+
+**Errors**: `400 verdict must be one of ...`, `400 fact_ids must be a
+non-empty list`, `400 tier must be public, source or private`.
+
+---
+
+### `GET /v1/inject/stats`  *(v1.17.130)*
+
+Injection usefulness, from the feedback that came back.
+
+```json
+{
+  "reported": 4,
+  "counts": {"used": 2, "already_knew": 1, "all_clear": 0, "outdated": 1},
+  "hit_rate": 0.5,
+  "outdated_facts": ["memory_canonical/id=42"]
+}
+```
+
+`hit_rate` is `used / (used + already_knew + outdated)`. A lesson the
+caller already knew is not a hit; one that is outdated is a miss.
+`all_clear` means the caller had nothing to report, so it is counted but
+**excluded** from the rate.
+
+A node whose clients never report has `reported: 0` and
+`hit_rate: null` — the honest answer, not 0% and not 100%. Reads the
+last 200 feedback rows.
+
+---
+
 ### `POST /v1/forget`
 
 Forget a fact by ID or by content match. Always writes a `forget` row

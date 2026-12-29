@@ -1,3 +1,20 @@
+## 1.17.130
+
+### Added
+- **`POST /v1/inject/feedback` + `GET /v1/inject/stats`** — the injection
+  channel could put two lessons in front of a caller and never learn
+  whether they helped. A caller now reports one of `used` /
+  `already_knew` / `all_clear` / `outdated` per injected fact, and the
+  stats endpoint turns those reports into a hit rate
+  (`used / (used + already_knew + outdated)`; `all_clear` is counted but
+  excluded, and a node with no reports reports `null`, not 0%).
+
+  `outdated` is recorded and never acted on: a client that mis-reports
+  must not be able to silence a good lesson, so suppression stays a
+  human decision. The verdict is the signal, not the switch.
+
+---
+
 ## 1.17.129
 
 ### Fixed
