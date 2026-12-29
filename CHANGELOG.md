@@ -1,3 +1,18 @@
+## 1.17.134
+
+### Fixed
+- **An untracked file hid the upgrade button.** The dirty-tree gate read
+  `git status --porcelain` unfiltered, so a stray `uv.lock` or a scratch
+  file counted as "local changes" and the upgrade was refused -- on a
+  checkout with no tracked edit at all. A fast-forward pull ignores
+  untracked files, so the gate now asks git to skip them.
+
+  The one case where an untracked file really does block a pull -- an
+  incoming path colliding with it -- is left to git, which reports it in
+  its own words; `apply()` passes that message through.
+
+---
+
 ## 1.17.133
 
 ### Fixed

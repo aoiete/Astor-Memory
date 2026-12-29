@@ -96,7 +96,13 @@ def status() -> dict:
         r = _run(["rev-parse", "--short", "HEAD"], root, 20)
         if r.returncode == 0:
             out["commit"] = (r.stdout or "").strip()
-        r = _run(["status", "--porcelain"], root, 30)
+        # v1.17.134: untracked files do not block a fast-forward pull, so
+        # they must not block the button either. A stray uv.lock or a
+        # scratch file made a healthy checkout look dirty and hid the
+        # upgrade. If an untracked file really would be overwritten by an
+        # incoming path, `git pull --ff-only` says so itself and apply()
+        # reports git's own message -- the gate does not need to guess.
+        r = _run(["status", "--porcelain", "--untracked-files=no"], root, 30)
         if r.returncode == 0:
             out["dirty"] = bool((r.stdout or "").strip())
     except Exception:
@@ -127,12 +133,17 @@ def apply() -> dict:
     Refuses a dirty tree: a pull that would overwrite local edits either
     aborts or silently keeps them, and both leave the operator unsure
     which code is running.
+
+    "Dirty" means edits to tracked files. Untracked files are left to git:
+    a fast-forward pull ignores them, and the one case where it does not
+    -- an incoming path colliding with an untracked file -- git reports in
+    its own words, which is more useful than a guess made here.
     """
     root = repo_root()
     if root is None:
         return {"ok": False, "error": "not a git checkout; cannot pull"}
     try:
-        r = _run(["status", "--porcelain"], root, 30)
+        r = _run(["status", "--porcelain", "--untracked-files=no"], root, 30)
     except Exception:
         return {"ok": False, "error": "git not found on this host; "
                                        "cannot pull"}

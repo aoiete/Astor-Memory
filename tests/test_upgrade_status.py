@@ -118,6 +118,40 @@ class StatusTests(unittest.TestCase):
         self.assertTrue(out["dirty"])
         self.assertEqual(out["commit"], "abc1234")
 
+    def test_an_untracked_file_does_not_block_the_upgrade(self):
+        """185's case: only `?? uv.lock`, no tracked edit, no upgrade button.
+
+        A fast-forward pull ignores untracked files, so the gate must too.
+        """
+        from astor_memory._internal import upgrade
+        root = Path(self.tmp)
+        (root / ".git").mkdir()
+
+        seen = []
+
+        def fake_run(args, cwd, timeout):
+            seen.append(args)
+            if args[0] == "rev-parse":
+                return type("R", (), {"returncode": 0, "stdout": "abc1234\n"})()
+            if args[0] == "status":
+                # Real git: untracked files only appear without the flag.
+                if "--untracked-files=no" in args:
+                    return type("R", (), {"returncode": 0, "stdout": ""})()
+                return type("R", (), {"returncode": 0, "stdout": "?? uv.lock\n"})()
+            return type("R", (), {"returncode": 0, "stdout": ""})()
+
+        orig_root, orig_run = upgrade.repo_root, upgrade._run
+        upgrade.repo_root = lambda: root
+        upgrade._run = fake_run
+        try:
+            out = upgrade.status()
+        finally:
+            upgrade.repo_root, upgrade._run = orig_root, orig_run
+        # The gate must ask git to skip untracked files, not filter after.
+        status_call = [a for a in seen if a[0] == "status"][0]
+        self.assertIn("--untracked-files=no", status_call)
+        self.assertFalse(out["dirty"])
+
     def test_an_unreachable_upstream_is_not_up_to_date(self):
         """A failed ls-remote must say so, not hide the bar.
 
