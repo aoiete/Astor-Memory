@@ -1,3 +1,16 @@
+## 1.17.131
+
+### Added
+- **`astor_inject_feedback` is now an MCP tool.** `POST /v1/inject/feedback`
+  was already agent-agnostic HTTP, but an agent that only speaks MCP had
+  no way to reach it. Every MCP client (Claude Desktop, Cursor, Claude
+  Code, ...) can now close the injection loop. The tool posts through the
+  REST route so an MCP client and an HTTP client write identical audit
+  rows, and a round trip that fails is reported to the caller rather than
+  swallowed -- a dropped row would otherwise look like a hit.
+
+---
+
 ## 1.17.130
 
 ### Added

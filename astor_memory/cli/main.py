@@ -4997,6 +4997,41 @@ def cmd_mcp_serve(args) -> int:
             ),
             'inputSchema': {'type': 'object', 'properties': {}},
         },
+        {
+            'name': 'astor_inject_feedback',
+            'description': (
+                'Report what you did with a lesson that astor_recall '
+                'injected. Call this when a lesson at the top of recall '
+                'results was actually used, was something you already '
+                'knew, or is now wrong. Without these reports astor '
+                'cannot tell a useful injection from noise, and the same '
+                'failure keeps recurring. Do not invent verdicts: if you '
+                'have nothing to say about a lesson, do not call this.'
+            ),
+            'inputSchema': {
+                'type': 'object',
+                'properties': {
+                    'verdict': {
+                        'type': 'string',
+                        'enum': ['used', 'already_knew', 'all_clear',
+                                 'outdated'],
+                        'description': (
+                            "'used' = it changed what you did. "
+                            "'already_knew' = you knew it already. "
+                            "'all_clear' = nothing to report. "
+                            "'outdated' = it is now wrong; recorded for a "
+                            'human to act on, never auto-suppressed.'
+                        ),
+                    },
+                    'fact_ids': {
+                        'type': 'array',
+                        'items': {'type': 'integer'},
+                        'description': 'The fact_id of each injected lesson.',
+                    },
+                },
+                'required': ['verdict', 'fact_ids'],
+            },
+        },
     ]
 
     def _handle_request(msg):
@@ -5110,6 +5145,36 @@ def cmd_mcp_serve(args) -> int:
                         rc = cmd_doctor(_NS())
                     content = [{'type': 'text',
                                 'text': buf.getvalue().strip() or '{}'}]
+                elif tool_name == 'astor_inject_feedback':
+                    # v1.17.131: goes through the REST route rather than
+                    # the audit logger directly, so an MCP client and an
+                    # HTTP client write identical rows. A server that is
+                    # not running is reported as such, not as a verdict
+                    # that was dropped.
+                    import json as _json
+                    import urllib.request as _url
+                    _base = (os.environ.get('ASTOR_SERVER_URL')
+                             or 'http://127.0.0.1:7803').rstrip('/')
+                    _payload = {
+                        'verdict': str(args.get('verdict') or ''),
+                        'fact_ids': list(args.get('fact_ids') or []),
+                        'tier': 'public',
+                    }
+                    _req = _url.Request(
+                        _base + '/v1/inject/feedback',
+                        data=_json.dumps(_payload).encode('utf-8'),
+                        headers={'Content-Type': 'application/json',
+                                 'X-Actor': _mcp_self})
+                    try:
+                        with _url.urlopen(_req, timeout=30) as _r:
+                            _res = _json.loads(_r.read() or b'{}')
+                        _txt = ('recorded %s verdict on %s fact(s)'
+                                % (_res.get('verdict'),
+                                   _res.get('recorded')))
+                    except Exception as _fb_exc:
+                        _txt = ('feedback not recorded: %s: %s'
+                                % (type(_fb_exc).__name__, _fb_exc))
+                    content = [{'type': 'text', 'text': _txt}]
                 else:
                     _send({
                         'jsonrpc': '2.0', 'id': req_id,
