@@ -39,21 +39,38 @@ def _run(args: list[str], cwd: Path, timeout: int):
                           capture_output=True, text=True, timeout=timeout)
 
 
-def latest_tag(root: Path) -> str | None:
-    """Newest released tag upstream, without fetching."""
+def _latest_tag_and_state(root: Path) -> tuple[str | None, bool]:
+    """(newest tag, whether upstream could be asked at all).
+
+    The two are not the same answer. A node with no network, no `origin`
+    remote or no git cannot reach upstream; a node that reaches a repo
+    with no matching tags genuinely has nothing to upgrade to. Returning
+    one value for both made "the check did not run" indistinguishable
+    from "you are up to date" -- and the dashboard hid the bar for both.
+    """
     try:
         r = _run(["ls-remote", "--tags", "--refs", "origin"], root, 45)
     except Exception:
-        return None
+        return None, False
     if r.returncode != 0:
-        return None
+        return None, False
     best, best_v = None, None
     for line in (r.stdout or "").splitlines():
         name = line.split("refs/tags/")[-1].strip()
         v = _version_tuple(name)
         if v and (best_v is None or v > best_v):
             best, best_v = name.lstrip("v"), v
-    return best
+    return best, True
+
+
+def latest_tag(root: Path) -> str | None:
+    """Newest released tag upstream, without fetching.
+
+    None means "not known", which covers both an unreachable upstream and
+    a repo with no matching tags. Callers that must tell those apart use
+    _latest_tag_and_state.
+    """
+    return _latest_tag_and_state(root)[0]
 
 
 def status() -> dict:
@@ -88,8 +105,16 @@ def status() -> dict:
                         "set the ASTOR_GIT env var if git lives somewhere unusual")
         return out
 
-    latest = latest_tag(root)
+    latest, reachable = _latest_tag_and_state(root)
     out["latest"] = latest
+    if not reachable:
+        # v1.17.133: this used to leave error=None, so the dashboard hid
+        # the bar and "the check could not run" looked exactly like "you
+        # are up to date".
+        out["error"] = ("could not reach the upstream tags (git ls-remote "
+                        "failed) -- check the network, the `origin` remote "
+                        "and that git is on PATH")
+        return out
     cur_v, lat_v = _version_tuple(current), _version_tuple(latest or "")
     if cur_v and lat_v:
         out["update_available"] = lat_v > cur_v

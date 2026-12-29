@@ -118,6 +118,62 @@ class StatusTests(unittest.TestCase):
         self.assertTrue(out["dirty"])
         self.assertEqual(out["commit"], "abc1234")
 
+    def test_an_unreachable_upstream_is_not_up_to_date(self):
+        """A failed ls-remote must say so, not hide the bar.
+
+        This is the 185 case: version 1.17.129, a real git checkout, and
+        no upgrade prompt at all -- because "could not ask upstream" and
+        "nothing to upgrade to" both produced latest=None and error=None.
+        """
+        from astor_memory._internal import upgrade
+        root = Path(self.tmp)
+        (root / ".git").mkdir()
+
+        def fake_run(args, cwd, timeout):
+            if args[0] == "rev-parse":
+                return type("R", (), {"returncode": 0, "stdout": "abc1234\n"})()
+            if args[0] == "status":
+                return type("R", (), {"returncode": 0, "stdout": ""})()
+            # ls-remote: no origin remote, or no network.
+            return type("R", (), {"returncode": 128, "stdout": ""})()
+
+        orig_root, orig_run = upgrade.repo_root, upgrade._run
+        upgrade.repo_root = lambda: root
+        upgrade._run = fake_run
+        try:
+            out = upgrade.status()
+        finally:
+            upgrade.repo_root, upgrade._run = orig_root, orig_run
+        self.assertIsNone(out["latest"])
+        self.assertFalse(out["update_available"])
+        self.assertIsNotNone(
+            out["error"],
+            "an unreachable upstream must not read as up to date")
+        self.assertIn("ls-remote", out["error"])
+
+    def test_a_repo_with_no_tags_is_still_up_to_date(self):
+        """Reaching upstream and finding nothing is a real answer."""
+        from astor_memory._internal import upgrade
+        root = Path(self.tmp)
+        (root / ".git").mkdir()
+
+        def fake_run(args, cwd, timeout):
+            if args[0] == "rev-parse":
+                return type("R", (), {"returncode": 0, "stdout": "abc1234\n"})()
+            if args[0] == "status":
+                return type("R", (), {"returncode": 0, "stdout": ""})()
+            return type("R", (), {"returncode": 0, "stdout": ""})()
+
+        orig_root, orig_run = upgrade.repo_root, upgrade._run
+        upgrade.repo_root = lambda: root
+        upgrade._run = fake_run
+        try:
+            out = upgrade.status()
+        finally:
+            upgrade.repo_root, upgrade._run = orig_root, orig_run
+        self.assertIsNone(out["error"])
+        self.assertFalse(out["update_available"])
+
 
 class ApplyTests(unittest.TestCase):
 

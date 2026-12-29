@@ -1,3 +1,20 @@
+## 1.17.133
+
+### Fixed
+- **An upgrade check that could not run looked exactly like "up to
+  date".** `latest_tag()` returned `None` for three different things --
+  `git ls-remote` throwing, `ls-remote` exiting non-zero (no `origin`
+  remote, no network, no auth), and an upstream with no matching tags --
+  and `status()` set no `error` for any of them, so the dashboard hid
+  the bar and said nothing. A node on 1.17.129 with a real git checkout
+  showed no upgrade prompt for exactly this reason.
+
+  Reaching upstream and finding nothing is still "up to date". Failing
+  to reach it now reports an error, so the bar appears and says the
+  check did not run.
+
+---
+
 ## 1.17.132
 
 ### Added
