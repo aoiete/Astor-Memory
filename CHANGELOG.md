@@ -1,3 +1,18 @@
+## 1.17.135
+
+### Changed
+- **"Up to date" now says so.** The bar was hidden when no upgrade was
+  available, which made "you are on the newest release" and "the page
+  never ran the check" look identical. It now shows `没有可升级 / 当前
+  vX 已是最新` in muted grey.
+
+  The not-checked state is worded apart on purpose -- `升级检查未运行 /
+  无法确认是否有新版本` -- because when the check fails we do not know
+  whether an upgrade exists, and claiming "none available" would be a
+  guess.
+
+---
+
 ## 1.17.134
 
 ### Fixed

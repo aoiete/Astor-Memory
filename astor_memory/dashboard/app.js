@@ -211,15 +211,17 @@ function escapeHtml(s) {
       const u = await r.json();
       if (u.error) {
         btn.hidden = true;
-        // A check we could not run (no git, synced copy, ...) looks like
-        // "nothing to upgrade" -- the real upgrade, if one exists, still
-        // lights this bar amber via update_available. The note says the
-        // check did not run, nothing more.
-        show('没有可用升级', '升级检查未运行（当前 v' + u.current + '）', true);
+        // The check did not run, so we do not know whether an upgrade
+        // exists -- claiming "none available" would be a guess. The note
+        // says the check did not run, nothing more.
+        show('升级检查未运行', '当前 v' + u.current + ' · 无法确认是否有新版本', true);
         return;
       }
       if (!u.update_available) {
-        bar.hidden = true;
+        // v1.17.135: hiding the bar made "you are on the newest release"
+        // and "the page never checked" look identical. Say it, quietly.
+        btn.hidden = true;
+        show('没有可升级', '当前 v' + u.current + ' 已是最新', true);
         return;
       }
       btn.hidden = false;
