@@ -5028,6 +5028,14 @@ def cmd_mcp_serve(args) -> int:
                         'items': {'type': 'integer'},
                         'description': 'The fact_id of each injected lesson.',
                     },
+                    'query': {
+                        'type': 'string',
+                        'description': (
+                            'The query that produced the lesson. Optional, '
+                            'but without it the recorded row cannot answer '
+                            'which kind of query led to a useful injection.'
+                        ),
+                    },
                 },
                 'required': ['verdict', 'fact_ids'],
             },
@@ -5159,6 +5167,7 @@ def cmd_mcp_serve(args) -> int:
                         'verdict': str(args.get('verdict') or ''),
                         'fact_ids': list(args.get('fact_ids') or []),
                         'tier': 'public',
+                        'query': str(args.get('query') or ''),
                     }
                     _req = _url.Request(
                         _base + '/v1/inject/feedback',

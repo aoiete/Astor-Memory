@@ -1,3 +1,13 @@
+## 1.17.132
+
+### Added
+- **The feedback row now carries the query that produced the lesson.**
+  Without it, `outdated_facts` could name a fact but not answer "which
+  kind of query led to a useful injection". The MCP tool takes `query`
+  as an optional argument.
+
+---
+
 ## 1.17.131
 
 ### Added
