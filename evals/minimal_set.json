@@ -8,60 +8,165 @@
     "negative_control": "Nothing should match. Excluded from the denominator; answering at all is flagged."
   },
   "_do_not": "Never drop a query from the denominator because it returned nothing. An empty result is a miss. (2026-10-29: excluding empty rows made the pass rate mathematically unable to go below 100%.)",
-  "default_variant": {"hybrid": true},
+  "default_variant": {
+    "hybrid": true
+  },
   "queries": [
-    {"qid": "Q01", "kind": "scored", "query": "怎么删除一条记忆",
-     "expected": [9404],
-     "why": "forget must also delete the episode, else it is a fake tombstone"},
-    {"qid": "Q02", "kind": "scored", "query": "cron 任务报错怎么查",
-     "expected": [8780, 8305],
-     "why": "cron_status.py is the fast query tool; 8305 is the per-job root-cause lesson"},
-    {"qid": "Q03", "kind": "scored", "query": "moomoo 下单要注意什么",
-     "expected": [8287, 8242],
-     "why": "place_order missing --time-in-force; CA.FTS rejected on the CASH account"},
-    {"qid": "Q04", "kind": "scored", "query": "eval 通过率下降",
-     "expected": [8475],
-     "why": "excluding empty rows from the denominator made the pass rate unable to drop below 100%"},
-    {"qid": "Q05", "kind": "scored", "query": "PyPI 发布流程",
-     "expected": [9310],
-     "why": "the release chain had never run; tag and PyPI were both stale"},
-    {"qid": "Q06", "kind": "scored", "query": "插件源码和副本哪个是权威",
-     "expected": [8670],
-     "why": "docs/agent_plugin_template is canonical; the installed copy is a stale duplicate"},
-    {"qid": "Q07", "kind": "scored", "query": "185 上有多个 server 进程",
-     "expected": [9577, 9491],
-     "why": "orphan uv-python process holds 7803; pidfile desync lets instances accumulate"},
-    {"qid": "Q08", "kind": "scored", "query": "embedding 失败是不是 bug",
-     "expected": [9412],
-     "why": "embedding_failed.total is a cumulative audit count, not a live state"},
-    {"qid": "Q09", "kind": "scored", "query": "peer 节点连不上",
-     "expected": [9288],
-     "why": "bad_signature is a wire-format change, not a firewall or key problem"},
-    {"qid": "Q10", "kind": "scored", "query": "lesson 注入什么时候触发",
-     "expected": [9516],
-     "why": "meta_recall fires on the exact English keywords lesson/failure, not on real situations. KNOWN RETRIEVAL GAP: this fact exists and answers the question, but the first probe did not surface it in top-4."},
-    {"qid": "Q11", "kind": "scored", "query": "生产环境跑的是哪份代码",
-     "expected": [8644],
-     "why": "editable install means import resolves to the source tree, not a runtime copy. KNOWN RETRIEVAL GAP: the first probe returned four unrelated facts."},
-    {"qid": "Q12", "kind": "scored", "query": "网关重启后连接断开",
-     "expected": [8808, 8286],
-     "why": "NSSM restart-script bugs; healthcheck false alarm inside the restart warm-up window"},
-
-    {"qid": "S01", "kind": "storage_gap", "query": "用户时区变了怎么办",
-     "expected": [],
-     "why": "No fact covers the dynamic-user-timezone rule. It lives in MEMORY.md, not in astor. Every probe returned eval-oracle / cron-timezone / multimodal-memory facts, none of which answer it."},
-    {"qid": "S02", "kind": "storage_gap", "query": "FVG 量化策略",
-     "expected": [],
-     "why": "No fact about fair-value gaps. The FVG measurement work lives in the trading repo, not in astor."},
-    {"qid": "S03", "kind": "storage_gap", "query": "写记忆很慢",
-     "expected": [],
-     "why": "No fact states the write-path latency. The closest hits are about the embedding stack being a hard dependency and about timing instrumentation, neither of which answers 'why is a write slow'."},
-    {"qid": "S04", "kind": "storage_gap", "query": "哪些记忆该公开",
-     "expected": [],
-     "why": "No fact states the visibility rule. The hits are all placement BUGS (a public write silently demoted to private), which is a different question."},
-
-    {"qid": "N01", "kind": "negative_control", "query": "微信公众号文章怎么抓",
-     "expected": [],
-     "why": "The fetch method was validated and then demoted to INACTIVE, so it is not recallable. The top hit is the cold-start recall-before-fetch rule, which is about a different thing. A confident wrong answer here is worse than nothing."}
-  ]
+    {
+      "qid": "Q01",
+      "kind": "scored",
+      "query": "怎么删除一条记忆",
+      "expected": [
+        9404
+      ],
+      "why": "forget must also delete the episode, else it is a fake tombstone"
+    },
+    {
+      "qid": "Q02",
+      "kind": "scored",
+      "query": "cron 任务报错怎么查",
+      "expected": [
+        8780,
+        8305
+      ],
+      "why": "cron_status.py is the fast query tool; 8305 is the per-job root-cause lesson"
+    },
+    {
+      "qid": "Q03",
+      "kind": "scored",
+      "query": "moomoo 下单要注意什么",
+      "expected": [
+        8287,
+        8242
+      ],
+      "why": "place_order missing --time-in-force; CA.FTS rejected on the CASH account"
+    },
+    {
+      "qid": "Q04",
+      "kind": "scored",
+      "query": "eval 通过率下降",
+      "expected": [
+        8475
+      ],
+      "why": "excluding empty rows from the denominator made the pass rate unable to drop below 100%"
+    },
+    {
+      "qid": "Q05",
+      "kind": "scored",
+      "query": "PyPI 发布流程",
+      "expected": [
+        9310
+      ],
+      "why": "the release chain had never run; tag and PyPI were both stale"
+    },
+    {
+      "qid": "Q06",
+      "kind": "scored",
+      "query": "插件源码和副本哪个是权威",
+      "expected": [
+        8670
+      ],
+      "why": "docs/agent_plugin_template is canonical; the installed copy is a stale duplicate"
+    },
+    {
+      "qid": "Q07",
+      "kind": "scored",
+      "query": "185 上有多个 server 进程",
+      "expected": [
+        9577,
+        9491
+      ],
+      "why": "orphan uv-python process holds 7803; pidfile desync lets instances accumulate"
+    },
+    {
+      "qid": "Q08",
+      "kind": "scored",
+      "query": "embedding 失败是不是 bug",
+      "expected": [
+        9412
+      ],
+      "why": "embedding_failed.total is a cumulative audit count, not a live state"
+    },
+    {
+      "qid": "Q09",
+      "kind": "scored",
+      "query": "peer 节点连不上",
+      "expected": [
+        9288
+      ],
+      "why": "bad_signature is a wire-format change, not a firewall or key problem"
+    },
+    {
+      "qid": "Q10",
+      "kind": "scored",
+      "query": "lesson 注入什么时候触发",
+      "expected": [
+        9516
+      ],
+      "why": "meta_recall fires on the exact English keywords lesson/failure, not on real situations. KNOWN RETRIEVAL GAP: this fact exists and answers the question, but the first probe did not surface it in top-4."
+    },
+    {
+      "qid": "Q11",
+      "kind": "scored",
+      "query": "生产环境跑的是哪份代码",
+      "expected": [
+        8644
+      ],
+      "why": "editable install means import resolves to the source tree, not a runtime copy. KNOWN RETRIEVAL GAP: the first probe returned four unrelated facts."
+    },
+    {
+      "qid": "Q12",
+      "kind": "scored",
+      "query": "网关重启后连接断开",
+      "expected": [
+        8808,
+        8286
+      ],
+      "why": "NSSM restart-script bugs; healthcheck false alarm inside the restart warm-up window"
+    },
+    {
+      "qid": "S01",
+      "kind": "scored",
+      "query": "用户时区变了怎么办",
+      "expected": [
+        9598
+      ],
+      "why": "The per-user timezone method is in commons as kind='method' (fact 9598). The per-user VALUES live in each user's own private tier and are not reachable from here -- and cannot be written cross-user (403)."
+    },
+    {
+      "qid": "S02",
+      "kind": "scored",
+      "query": "FVG 量化策略",
+      "expected": [
+        9599
+      ],
+      "why": "FVG as measurement-with-mirror-control, kind='method'."
+    },
+    {
+      "qid": "S03",
+      "kind": "scored",
+      "query": "写记忆很慢",
+      "expected": [
+        9597
+      ],
+      "why": "embedding is the bottleneck; async_embed moves it off the write path."
+    },
+    {
+      "qid": "S04",
+      "kind": "scored",
+      "query": "哪些记忆该公开",
+      "expected": [
+        9600
+      ],
+      "why": "AUTO_COMMONS_KINDS decides visibility; kind decides the tier."
+    },
+    {
+      "qid": "N01",
+      "kind": "negative_control",
+      "query": "微信公众号文章怎么抓",
+      "expected": [],
+      "why": "The fetch method was validated and then demoted to INACTIVE, so it is not recallable. The top hit is the cold-start recall-before-fetch rule, which is about a different thing. A confident wrong answer here is worse than nothing."
+    }
+  ],
+  "_note_20261229": "The four former storage gaps were filled and reclassified to scored. Finding worth keeping: kind decides the tier, not content. The same text written as kind='rule' routed to private (unreachable, 403 on read); written as kind='method' it went to public and ranked 1. kind='rule' and kind='fact' are NOT in AUTO_COMMONS_KINDS, so a generic rule written with those kinds is silently trapped in a private tier nobody reads."
 }
